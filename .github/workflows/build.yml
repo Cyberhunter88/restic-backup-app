@@ -68,10 +68,14 @@ jobs:
           cargo install cargo-deb --locked
           sudo apt-get install -y libfuse2
           # GitHub liefert Release-Downloads gelegentlich mit 504 aus: mehrfach versuchen
-          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          # Feste Versionen mit Prüfsumme: Was ins Paket kommt, soll sich nicht unbemerkt ändern
+          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy" | sha256sum -c -
           chmod +x linuxdeploy
-          # AppImage-Runtime selbst laden (das Plugin lädt sie sonst ohne Wiederholung und scheitert bei 504)
-          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64             && echo "LDAI_RUNTIME_FILE=$PWD/runtime-x86_64" >> "$GITHUB_ENV"             || echo "::warning::Runtime nicht ladbar, das Plugin versucht es selbst"
+          # AppImage-Runtime selbst laden (das Plugin lädt sie sonst ungeprüft, ohne Wiederholung, und scheitert bei 504)
+          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64" | sha256sum -c -
+          echo "LDAI_RUNTIME_FILE=$PWD/runtime-x86_64" >> "$GITHUB_ENV"
 
       # ---------- Windows ----------
       - name: Windows – restic und Inno Setup installieren
@@ -79,8 +83,12 @@ jobs:
         shell: pwsh
         run: |
           choco install restic innosetup -y
-          # Echtes restic.exe laden (der choco-Shim zeigt auf einen Pfad, den es beim Nutzer nicht gibt)
-          gh release download --repo restic/restic --pattern '*_windows_amd64.zip' --dir restic-dl
+          # Echtes restic.exe laden (der choco-Shim zeigt auf einen Pfad, den es beim Nutzer nicht gibt). Es landet im
+          # Setup, deshalb feste Version mit Prüfsumme: für ein neues restic beide Werte anheben (SHA256SUMS am Release)
+          $ver = "0.20.0"
+          $sha = "bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe"
+          gh release download "v$ver" --repo restic/restic --pattern "restic_${ver}_windows_amd64.zip" --dir restic-dl
+          if ((Get-FileHash "restic-dl\restic_${ver}_windows_amd64.zip" -Algorithm SHA256).Hash -ne $sha) { throw "Prüfsumme von restic $ver stimmt nicht" }
           Expand-Archive restic-dl\*.zip -DestinationPath restic-dl\x
           Copy-Item (Get-ChildItem restic-dl\x -Filter *.exe | Select-Object -First 1).FullName packaging\windows\restic.exe
           if ((Get-Item packaging\windows\restic.exe).Length -lt 5MB) { throw "restic.exe zu klein - Shim statt Binary?" }

@@ -233,6 +233,8 @@ mod linux {
         let mp = mount_point()?;
         if is_mounted(&mp) {
             if mount_alive(&mp) {
+                // Rest einer älteren App-Version, die die Datei nach dem Einbinden liegen ließ
+                let _ = std::fs::remove_file(cred_path()?);
                 return Ok(false);
             }
             // Toter Mount: „lazy“ aushängen (ein normales umount hinge ebenfalls) und unten neu einbinden
@@ -249,7 +251,10 @@ mod linux {
         // fstab-Eintrag mit `user`: Mount ohne Root und ohne Dialog (auch für Zeitplan)
         if fstab_current(cfg) {
             write_credentials(cfg, password)?;
-            let out = Command::new("mount").arg(&mp).output().context("mount konnte nicht gestartet werden")?;
+            let out = Command::new("mount").arg(&mp).output();
+            // Nur `mount.cifs` braucht die Datei; das Passwort soll nicht im Klartext liegen bleiben
+            let _ = std::fs::remove_file(cred_path()?);
+            let out = out.context("mount konnte nicht gestartet werden")?;
             if !out.status.success() {
                 bail!("SMB-Mount fehlgeschlagen: {}", String::from_utf8_lossy(&out.stderr).trim());
             }

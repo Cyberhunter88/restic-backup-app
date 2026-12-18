@@ -1,4 +1,25 @@
 use super::*;
+use std::collections::HashMap;
+
+/// Höchstzahl gemerkter Ordner; danach beginnt der Speicher von vorn.
+const NODE_CACHE_MAX: usize = 200;
+
+/// Schon geladene Ordner je `(Snapshot-ID, Ordner)`.
+#[derive(Default)]
+pub(super) struct NodeCache(HashMap<(String, String), Arc<Vec<Node>>>);
+
+impl NodeCache {
+    pub(super) fn get(&self, key: &(String, String)) -> Option<Arc<Vec<Node>>> {
+        self.0.get(key).cloned()
+    }
+
+    pub(super) fn insert(&mut self, key: (String, String), nodes: Arc<Vec<Node>>) {
+        if self.0.len() >= NODE_CACHE_MAX {
+            self.0.clear();
+        }
+        self.0.insert(key, nodes);
+    }
+}
 
 impl App {
     pub(super) fn snapshots_tab(&mut self, ui: &mut egui::Ui) {
@@ -189,36 +210,45 @@ impl App {
             }
             let searching = self.snap.found.is_some();
             let list: &[Node] = self.snap.found.as_deref().unwrap_or(&self.snap.nodes);
-            egui::ScrollArea::vertical().id_salt("nodes").auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("node_grid").num_columns(3).striped(true).min_col_width(90.0).show(ui, |ui| {
-                    for n in list {
-                        if searching {
-                            // Treffer: voller Pfad, Ordner lassen sich öffnen
-                            if n.kind == "dir" {
-                                if ui.add_enabled(!self.busy, egui::Button::new(format!("📁 {}", n.path)).frame(false)).clicked() {
-                                    enter = Some(n.path.clone());
-                                    clear_search = true;
-                                }
-                                ui.label("");
-                            } else {
-                                ui.label(&n.path);
+            // Nur die sichtbaren Zeilen aufbauen: Ein Ordner kann Tausende Einträge haben. Feste Spaltenbreiten, sonst
+            // sprängen die Spalten beim Scrollen
+            let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+            egui::ScrollArea::vertical().id_salt(("nodes", &self.snap.dir, searching)).auto_shrink([false, false]).show_rows(ui, row_h, list.len(), |ui, range| {
+                let name_w = (ui.available_width() - 260.0).max(120.0);
+                for i in range {
+                    let n = &list[i];
+                    // Treffer der Suche zeigen den vollen Pfad
+                    let name = if searching { &n.path } else { &n.name };
+                    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.allocate_ui_with_layout(egui::vec2(w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(w);
+                            add(ui);
+                        });
+                    };
+                    if i % 2 == 1 {
+                        let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
+                        ui.painter().rect_filled(row, 2.0, ui.visuals().faint_bg_color);
+                    }
+                    ui.horizontal(|ui| {
+                        cell(ui, name_w, &mut |ui| {
+                            if n.kind != "dir" {
+                                // Ein gekürztes Label zeigt den vollen Text selbst beim Überfahren
+                                ui.add(egui::Label::new(name).truncate());
+                            } else if ui.add_enabled(!self.busy, egui::Button::new(format!("📁 {name}")).frame(false).truncate()).on_hover_text(name).clicked() {
+                                enter = Some(n.path.clone());
+                                clear_search |= searching;
+                            }
+                        });
+                        cell(ui, 90.0, &mut |ui| {
+                            if n.kind != "dir" {
                                 ui.label(RichText::new(ui::human_bytes(n.size)).color(MUTED));
                             }
-                        } else if n.kind == "dir" {
-                            if ui.add_enabled(!self.busy, egui::Button::new(format!("📁 {}", n.name)).frame(false)).clicked() {
-                                enter = Some(n.path.clone());
-                            }
-                            ui.label("");
-                        } else {
-                            ui.label(&n.name);
-                            ui.label(RichText::new(ui::human_bytes(n.size)).color(MUTED));
-                        }
+                        });
                         if ui.add_enabled(can_restore, egui::Button::new("Wiederherstellen")).on_disabled_hover_text("Zuerst ein Ziel wählen").clicked() {
                             restore = Some((Some(n.path.clone()), false));
                         }
-                        ui.end_row();
-                    }
-                });
+                    });
+                }
             });
         });
         if clear_search {
@@ -303,9 +333,16 @@ impl App {
 
     fn load_dir(&mut self, ctx: &egui::Context) {
         let (cfg, id, dir) = (self.cfg.clone(), self.snap.selected.clone().unwrap_or_default(), self.snap.dir.clone());
+        let key = (id, dir);
+        if let Some(n) = self.snap.node_cache.get(&key) {
+            self.snap.nodes = n;
+            return;
+        }
+        // Bis zur Antwort (oder bei einem Fehler) nicht die Dateien des vorigen Ordners unter dem neuen Pfad zeigen
+        self.snap.nodes = Arc::default();
         self.spawn(ctx, move |tx| {
-            let r = job::open(&cfg).and_then(|r| r.ls(&id, &dir));
-            let _ = tx.send(Msg::Nodes(r.map_err(|e| format!("{e:#}"))));
+            let r = job::open(&cfg).and_then(|r| r.ls(&key.0, &key.1));
+            let _ = tx.send(Msg::Nodes(key, r.map_err(|e| format!("{e:#}"))));
         });
     }
 
@@ -342,5 +379,24 @@ impl App {
             let _ = tx.send(Msg::Restored(r.map(|_| shown_target).map_err(|e| format!("{e:#}"))));
         });
         self.cancellable = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_cache_is_bounded_and_keyed_by_snapshot() {
+        let key = |s: &str, d: usize| (s.to_string(), format!("/{d}"));
+        let mut c = NodeCache::default();
+        c.insert(key("a", 0), Arc::default());
+        assert!(c.get(&key("a", 0)).is_some());
+        assert!(c.get(&key("b", 0)).is_none());
+        for i in 0..NODE_CACHE_MAX * 2 {
+            c.insert(key("a", i), Arc::default());
+            assert!(c.0.len() <= NODE_CACHE_MAX);
+        }
+        assert!(c.get(&key("a", NODE_CACHE_MAX * 2 - 1)).is_some());
     }
 }

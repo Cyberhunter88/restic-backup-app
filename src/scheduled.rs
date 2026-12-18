@@ -115,7 +115,18 @@ pub fn note(msg: &str) {
 
 /// Einstiegspunkt für `--scheduled`.
 pub fn run() -> Result<()> {
-    let cfg = Config::load()?;
+    let cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            // Sonst fiele der Zeitplan still aus: Der Lauf hat keine Konsole, und das Protokoll bliebe leer
+            note(&format!("Einstellungen nicht lesbar – kein Backup: {}", config::load_error_text(&e)));
+            if notice_allowed(config::read_config_notice(), chrono::Local::now().naive_local()) {
+                crate::notify::config_unreadable();
+                config::write_config_notice();
+            }
+            return Err(e);
+        }
+    };
     if !cfg.is_ready() {
         note("Nicht eingerichtet – übersprungen");
         return Ok(());

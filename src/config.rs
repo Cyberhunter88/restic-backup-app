@@ -277,8 +277,12 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+    // Ohne `sync_all` kann nach einem Stromausfall der neue Name auf eine noch leere Datei zeigen
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, content.as_bytes())?;
+        f.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
 fn read_ts(name: &str) -> Option<chrono::NaiveDateTime> {
@@ -403,6 +407,15 @@ pub fn read_overdue_notice() -> Option<chrono::NaiveDateTime> {
 
 pub fn write_overdue_notice() {
     write_ts("last-overdue-notice.txt", now());
+}
+
+/// Wann zuletzt gemeldet wurde, dass der Zeitplan die Einstellungen nicht lesen kann.
+pub fn read_config_notice() -> Option<chrono::NaiveDateTime> {
+    read_ts("last-config-notice.txt")
+}
+
+pub fn write_config_notice() {
+    write_ts("last-config-notice.txt", now());
 }
 
 /// Wann zuletzt nach einer neuen Version gesucht wurde.
@@ -627,6 +640,33 @@ pub fn read_last_run() -> Option<String> {
     std::fs::read_to_string(last_run_path().ok()?).ok()
 }
 
+/// Ladefehler der Einstellungen in einer Zeile: Die TOML-Meldung ist mehrzeilig (Stelle, Ausschnitt, Grund).
+pub fn load_error_text(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default();
+    match lines.next_back() {
+        Some(last) => format!("{first}: {last}"),
+        None => first.into(),
+    }
+}
+
+/// Sichert eine vorhandene, aber nicht lesbare Konfiguration als `<name>.defekt`, bevor sie überschrieben wird.
+/// Scheitert das, darf nicht gespeichert werden: Die alten Einstellungen wären sonst verloren.
+fn keep_broken_config(path: &std::path::Path) -> Result<()> {
+    let broken = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(b) => String::from_utf8(b).map_or(true, |s| Config::parse(&s).is_err()),
+    };
+    if broken {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".defekt");
+        std::fs::copy(path, &copy).with_context(|| format!("Die defekte Konfiguration {} ließ sich nicht sichern, deshalb wurde nicht gespeichert", path.display()))?;
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn load() -> Result<Self> {
         let p = config_path()?;
@@ -649,6 +689,7 @@ impl Config {
     pub fn save(&self) -> Result<()> {
         let p = config_path()?;
         std::fs::create_dir_all(p.parent().unwrap())?;
+        keep_broken_config(&p)?;
         write_atomic(&p, &toml::to_string_pretty(self)?)?;
         Ok(())
     }
@@ -787,6 +828,31 @@ mod tests {
         assert!(Config::import_from(&p).is_err());
         std::fs::write(&p, "schedule_times = []").unwrap();
         assert!(Config::import_from(&p).is_err());
+    }
+
+    #[test]
+    fn broken_config_is_kept_before_saving() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        let copy = d.path().join("config.toml.defekt");
+        // Keine Datei, gültige Datei: nichts zu sichern
+        keep_broken_config(&p).unwrap();
+        std::fs::write(&p, "host = \"nas\"").unwrap();
+        keep_broken_config(&p).unwrap();
+        assert!(!copy.exists());
+        for broken in [&b"keep_daily = \"sieben\""[..], &b"\xff\xfe"[..]] {
+            std::fs::write(&p, broken).unwrap();
+            keep_broken_config(&p).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), broken);
+        }
+    }
+
+    #[test]
+    fn load_error_fits_one_line() {
+        let e = Config::parse("host = \"nas\"\nkeep_daily = \"sieben\"").unwrap_err();
+        let t = load_error_text(&e);
+        assert!(t.contains("line 2") && t.contains("u32") && !t.contains('\n'), "{t}");
+        assert_eq!(load_error_text(&anyhow::anyhow!("kaputt")), "kaputt");
     }
 
     #[test]
