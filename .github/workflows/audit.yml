@@ -1,0 +1,25 @@
+name: audit
+
+# Bekannte Sicherheitslücken in den Abhängigkeiten (RustSec). Bewusst kein Teil der Pflichtprüfung „Anwendung
+# prüfen“: Eine neue Meldung soll keinen Pull Request blockieren, der nichts damit zu tun hat.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths: ["Cargo.lock", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Abhängigkeiten prüfen
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      # Lücken brechen ab, Hinweise (nicht mehr gepflegte Pakete) werden nur angezeigt
+      - run: cargo audit
