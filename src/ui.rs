@@ -1,115 +1,324 @@
 //! Gemeinsames Aussehen: Theme, Karten, Badges und Formatierungshilfen.
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke};
 
-pub const ACCENT: Color32 = Color32::from_rgb(88, 142, 255);
-pub const OK: Color32 = Color32::from_rgb(82, 196, 140);
-pub const WARN: Color32 = Color32::from_rgb(240, 180, 70);
-pub const ERR: Color32 = Color32::from_rgb(240, 100, 100);
-pub const BG: Color32 = Color32::from_rgb(24, 26, 31);
-pub const SIDEBAR: Color32 = Color32::from_rgb(19, 21, 25);
-pub const CARD: Color32 = Color32::from_rgb(33, 36, 43);
-pub const BORDER: Color32 = Color32::from_rgb(48, 52, 61);
-pub const MUTED: Color32 = Color32::from_rgb(140, 147, 160);
+/// Farben eines Designs. Abruf über `pal(ui)`, damit Hell und Dunkel überall gleich behandelt werden.
+pub struct Palette {
+    pub bg: Color32,
+    pub sidebar: Color32,
+    /// Hintergrund von Eingabefeldern
+    input: Color32,
+    button: Color32,
+    button_hover: Color32,
+    /// Jede zweite Zeile in Listen
+    pub stripe: Color32,
+    pub selected: Color32,
+    pub border: Color32,
+    /// Rand von Knöpfen, Feldern und Kästchen
+    outline: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    /// Akzent als Textfarbe (Links, Ordner)
+    pub accent: Color32,
+    pub ok: Color32,
+    pub warn: Color32,
+    pub err: Color32,
+}
 
-/// Dunkles Theme mit Akzentfarbe, größeren Abständen und runden Ecken.
+/// Fläche des Hauptknopfs; trägt in beiden Designs weiße Schrift.
+const ACCENT_FILL: Color32 = Color32::from_rgb(36, 111, 119);
+
+static DARK: Palette = Palette {
+    bg: Color32::from_rgb(31, 32, 33),
+    sidebar: Color32::from_rgb(25, 26, 27),
+    input: Color32::from_rgb(22, 23, 24),
+    button: Color32::from_rgb(52, 54, 55),
+    button_hover: Color32::from_rgb(64, 66, 67),
+    stripe: Color32::from_rgb(36, 37, 38),
+    selected: Color32::from_rgb(37, 70, 74),
+    border: Color32::from_rgb(60, 62, 63),
+    outline: Color32::from_rgb(92, 95, 96),
+    text: Color32::from_rgb(218, 219, 216),
+    muted: Color32::from_rgb(156, 159, 158),
+    accent: Color32::from_rgb(104, 184, 190),
+    ok: Color32::from_rgb(130, 187, 141),
+    warn: Color32::from_rgb(214, 170, 84),
+    err: Color32::from_rgb(226, 130, 120),
+};
+
+static LIGHT: Palette = Palette {
+    bg: Color32::from_rgb(248, 248, 246),
+    sidebar: Color32::from_rgb(236, 236, 233),
+    input: Color32::WHITE,
+    button: Color32::from_rgb(228, 228, 224),
+    button_hover: Color32::from_rgb(216, 217, 212),
+    stripe: Color32::from_rgb(241, 241, 238),
+    selected: Color32::from_rgb(204, 226, 228),
+    border: Color32::from_rgb(208, 208, 203),
+    outline: Color32::from_rgb(168, 170, 165),
+    text: Color32::from_rgb(34, 37, 39),
+    muted: Color32::from_rgb(93, 97, 99),
+    accent: Color32::from_rgb(25, 98, 106),
+    ok: Color32::from_rgb(40, 112, 60),
+    warn: Color32::from_rgb(134, 90, 0),
+    err: Color32::from_rgb(174, 50, 42),
+};
+
+/// Farben des gerade aktiven Designs.
+pub fn pal(ui: &egui::Ui) -> &'static Palette {
+    if ui.visuals().dark_mode { &DARK } else { &LIGHT }
+}
+
+/// Richtet beide Designs ein; welches gilt, bestimmt die Einstellung `theme`.
 pub fn apply_theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.panel_fill = BG;
-        v.window_fill = CARD;
-        v.extreme_bg_color = Color32::from_rgb(17, 19, 23);
-        v.faint_bg_color = Color32::from_rgb(29, 32, 38);
-        v.selection.bg_fill = ACCENT.linear_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.hyperlink_color = ACCENT;
-        let r = CornerRadius::same(8);
-        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = r;
-        }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(45, 49, 59);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(45, 49, 59);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 64, 77);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(58, 64, 77);
-        v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.7);
-        v.widgets.active.bg_fill = ACCENT.linear_multiply(0.7);
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(14.0, 7.0);
-        style.spacing.interact_size.y = 30.0;
-        style.spacing.scroll.bar_width = 8.0;
-        style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
-        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
-        style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
-        style.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
+    #[cfg(target_os = "linux")]
+    detect_system_theme(ctx);
+    for (theme, p) in [(egui::Theme::Dark, &DARK), (egui::Theme::Light, &LIGHT)] {
+        ctx.style_mut_of(theme, |style| {
+            let v = &mut style.visuals;
+            v.panel_fill = p.bg;
+            v.window_fill = p.bg;
+            v.window_stroke = Stroke::new(1.0, p.border);
+            v.window_corner_radius = CornerRadius::same(4);
+            v.menu_corner_radius = CornerRadius::same(4);
+            v.extreme_bg_color = p.input;
+            v.text_edit_bg_color = Some(p.input);
+            v.faint_bg_color = p.stripe;
+            v.selection.bg_fill = p.selected;
+            v.selection.stroke = Stroke::new(1.0, p.text);
+            v.hyperlink_color = p.accent;
+            v.weak_text_color = Some(p.muted);
+            let w = &mut v.widgets;
+            for w in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                w.corner_radius = CornerRadius::same(4);
+                w.fg_stroke = Stroke::new(1.0, p.text);
+                w.expansion = 0.0;
+            }
+            w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+            for (w, fill, line) in [(&mut w.inactive, p.button, p.outline), (&mut w.hovered, p.button_hover, p.muted), (&mut w.active, p.selected, p.accent), (&mut w.open, p.button_hover, p.outline)] {
+                w.weak_bg_fill = fill;
+                w.bg_fill = fill;
+                w.bg_stroke = Stroke::new(1.0, line);
+            }
+            style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+            style.spacing.button_padding = egui::vec2(11.0, 4.0);
+            style.spacing.interact_size.y = 28.0;
+            style.spacing.scroll.bar_width = 8.0;
+            style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
+            style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+            style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.5));
+            style.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+        });
+    }
+}
+
+/// Liest die Antwort von `busctl` auf die Frage nach dem Farbschema (`v v u 1`): 1 = dunkel, 0 (keine Vorgabe) und
+/// 2 = hell.
+#[cfg(any(target_os = "linux", test))]
+fn parse_color_scheme(out: &str) -> Option<egui::Theme> {
+    match out.trim().rsplit_once("u ")?.1 {
+        "1" => Some(egui::Theme::Dark),
+        "0" | "2" => Some(egui::Theme::Light),
+        _ => None,
+    }
+}
+
+/// Linux: Unter X11/XWayland kennt winit das Systemdesign nicht, deshalb das Desktop-Portal fragen. Das Ergebnis gilt
+/// als Rückfall für „wie das System“; ohne Antwort bleibt es beim bisherigen Design (anfangs dunkel).
+#[cfg(target_os = "linux")]
+pub fn detect_system_theme(ctx: &egui::Context) {
+    let out = std::process::Command::new("busctl")
+        .args(["--user", "--timeout=1", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", "ss", "org.freedesktop.appearance", "color-scheme"])
+        .output();
+    if let Some(theme) = out.ok().and_then(|o| parse_color_scheme(&String::from_utf8_lossy(&o.stdout))) {
+        ctx.options_mut(|o| o.fallback_theme = theme);
+    }
+}
+
+/// Abschnitt mit Überschrift und feiner Linie; ohne Überschrift nur der Inhalt mit Abstand.
+pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(10.0);
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong().size(15.5));
+        rule(ui);
+        ui.add_space(3.0);
+        add(ui)
+    })
+    .inner
+}
+
+/// Feine Linie über die ganze Breite.
+pub fn rule(ui: &mut egui::Ui) {
+    ui.add(egui::Separator::default().horizontal().spacing(3.0));
+}
+
+/// Hauptknopf der Ansicht.
+pub fn primary(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL).stroke(Stroke::NONE).min_size(egui::vec2(0.0, 30.0))
+}
+
+/// Fortschrittsbalken mit Prozentzahl.
+pub fn progress(value: f32, width: f32) -> egui::ProgressBar {
+    egui::ProgressBar::new(value).show_percentage().desired_width(width).corner_radius(CornerRadius::same(4))
+}
+
+/// Farbiger Punkt mit Text.
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: Tone) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        dot(ui, tone);
+        ui.label(text);
     });
 }
 
-/// Abgerundete Karte mit optionaler Überschrift.
-pub fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn dot(ui: &mut egui::Ui, tone: Tone) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 18.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, tone.color(ui));
+}
+
+/// Dezenter Hilfetext.
+pub fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).color(pal(ui).muted).size(13.0));
+}
+
+/// Kurzer Hinweis mit aufklappbarer Langfassung.
+pub fn hint_long(ui: &mut egui::Ui, id: &str, short: &str, long: &str) {
+    hint(ui, short);
+    egui::CollapsingHeader::new(RichText::new("Mehr dazu").color(pal(ui).muted).size(13.0)).id_salt(id).show(ui, |ui| {
+        hint(ui, long);
+    });
+}
+
+/// Anklickbare Zeile über die ganze Breite: Hintergrund und Klickfläche; den Inhalt zeichnet `add` darüber.
+/// `clickable = false` zeichnet nur den Streifen (Zeilen mit eigenen Knöpfen).
+pub fn row(ui: &mut egui::Ui, height: f32, index: usize, selected: bool, clickable: bool, name: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
+    let p = pal(ui);
+    let fill = if selected {
+        p.selected
+    } else if clickable && enabled && response.hovered() {
+        p.button
+    } else if index % 2 == 1 {
+        p.stripe
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 2.0, fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    add(&mut child);
+    response
+}
+
+/// Zelle fester Breite in einer `row`; zu langer Text wird gekürzt (voller Text beim Überfahren).
+pub fn cell(ui: &mut egui::Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(egui::vec2(width, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(width);
+        ui.add(egui::Label::new(text).truncate().selectable(false));
+    });
+}
+
+/// Rahmen ohne Füllung für Rückfragen und Fehler, die auffallen müssen.
+pub fn notice<R>(ui: &mut egui::Ui, tone: Tone, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(16))
+        .stroke(Stroke::new(1.0, tone.color(ui)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if let Some(t) = title {
-                ui.label(RichText::new(t).strong().size(16.0));
-                ui.add_space(2.0);
-            }
             add(ui)
         })
         .inner
 }
 
-/// Hervorgehobener Hauptknopf.
-pub fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(0.0, 36.0))
+/// Bedeutung einer Meldung; die Farbe hängt vom Design ab.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    Ok,
+    Warn,
+    Err,
+    /// Läuft noch oder weder gut noch schlecht
+    Neutral,
 }
 
-/// Kleines farbiges Etikett.
-pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new()
-        .fill(color.linear_multiply(0.18))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).strong().size(13.0));
-        });
+impl Tone {
+    pub fn color(self, ui: &egui::Ui) -> Color32 {
+        let p = pal(ui);
+        match self {
+            Tone::Ok => p.ok,
+            Tone::Warn => p.warn,
+            Tone::Err => p.err,
+            Tone::Neutral => p.muted,
+        }
+    }
 }
 
-/// Dezenter Hilfetext.
-pub fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).color(MUTED).size(13.0));
-}
-
-/// Kurzer Hinweis mit aufklappbarer Langfassung („ⓘ Mehr“).
-pub fn hint_long(ui: &mut egui::Ui, id: &str, short: &str, long: &str) {
-    ui.horizontal_wrapped(|ui| {
-        hint(ui, short);
-    });
-    egui::CollapsingHeader::new(RichText::new("ⓘ Mehr").color(MUTED).size(13.0)).id_salt(id).show(ui, |ui| {
-        hint(ui, long);
-    });
-}
-
-/// Farbe passend zum Inhalt einer Statusmeldung.
-pub fn status_color(msg: &str) -> Color32 {
+/// Bedeutung passend zum Inhalt einer Statusmeldung.
+pub fn status_tone(msg: &str) -> Tone {
     if msg.starts_with("FEHLER") || msg.contains("falsch") || msg.contains("kein Repository") {
-        ERR
+        Tone::Err
     } else if msg.starts_with("Warnung") {
-        WARN
+        Tone::Warn
+    } else if msg.ends_with('…') || msg.starts_with("Abgebrochen") {
+        Tone::Neutral
     } else {
-        OK
+        Tone::Ok
     }
 }
 
 /// Statusmeldung farbig anzeigen (nichts bei leerem Text).
 pub fn status(ui: &mut egui::Ui, msg: &str) {
     if !msg.is_empty() {
-        ui.label(RichText::new(msg).color(status_color(msg)));
+        ui.label(RichText::new(msg).color(status_tone(msg).color(ui)));
     }
+}
+
+/// Protokoll des letzten Laufs als Satz, z. B. „Letztes Backup vor 3 Std. erfolgreich“.
+pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime) -> (String, Tone) {
+    let head = log.lines().next().unwrap_or_default();
+    let (result, mut tone) = if head.contains("ERFOLGREICH") {
+        if log.lines().last().is_some_and(|l| l.contains("mit Warnungen")) { ("mit Warnungen abgeschlossen", Tone::Warn) } else { ("erfolgreich", Tone::Ok) }
+    } else if head.contains("ABGEBROCHEN") {
+        ("abgebrochen", Tone::Warn)
+    } else {
+        ("fehlgeschlagen", Tone::Err)
+    };
+    match age_text(head, now) {
+        Some((age, overdue)) => {
+            if overdue && tone == Tone::Ok {
+                tone = Tone::Warn;
+            }
+            (format!("Letztes Backup {age} {result}"), tone)
+        }
+        None => (format!("Letztes Backup {result}"), tone),
+    }
+}
+
+/// Zeitstempel aus Verlauf und Protokoll (`JJJJ-MM-TT HH:MM:SS`) als `TT.MM. HH:MM`.
+pub fn log_time(time: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S").map_or(time.to_string(), |t| t.format("%d.%m. %H:%M").to_string())
+}
+
+/// Aufbewahrung in Worten, z. B. „7 Tage, 4 Wochen, 6 Monate“ (Nullen entfallen).
+pub fn retention_text(daily: u32, weekly: u32, monthly: u32) -> String {
+    let parts: Vec<String> = [(daily, "Tag", "Tage"), (weekly, "Woche", "Wochen"), (monthly, "Monat", "Monate")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect();
+    if parts.is_empty() { "keine Regel".into() } else { parts.join(", ") }
+}
+
+/// Teile eines Snapshot-Pfads mit ihrem vollen Pfad: `/home/jonas` → `/`, `home`, `jonas`.
+pub fn crumbs(path: &str) -> Vec<(String, String)> {
+    let mut out = vec![("/".to_string(), "/".to_string())];
+    let mut full = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        full = format!("{full}/{part}");
+        out.push((part.to_string(), full.clone()));
+    }
+    out
 }
 
 /// Zahl von Bytes lesbar formatieren (1024er-Schritte).
@@ -142,7 +351,7 @@ pub enum SnapRange {
 }
 
 impl SnapRange {
-    pub const ALL: [(SnapRange, &'static str); 4] = [(SnapRange::All, "Alle"), (SnapRange::Days7, "7 Tage"), (SnapRange::Days30, "30 Tage"), (SnapRange::Year, "1 Jahr")];
+    pub const ALL: [(SnapRange, &'static str); 4] = [(SnapRange::All, "Alle Zeiträume"), (SnapRange::Days7, "7 Tage"), (SnapRange::Days30, "30 Tage"), (SnapRange::Year, "1 Jahr")];
 
     fn days(self) -> Option<i64> {
         match self {
@@ -264,8 +473,37 @@ mod tests {
     }
 
     #[test]
-    fn statusfarben() {
-        assert_eq!(status_color("FEHLER: x"), ERR);
-        assert_eq!(status_color("Gespeichert."), OK);
+    fn statusarten() {
+        assert_eq!(status_tone("FEHLER: x"), Tone::Err);
+        assert_eq!(status_tone("Gespeichert."), Tone::Ok);
+        assert_eq!(status_tone("Suche …"), Tone::Neutral);
+        assert_eq!(status_tone("Abgebrochen."), Tone::Neutral);
+    }
+
+    #[test]
+    fn systemdesign_aus_portal_antwort() {
+        assert_eq!(parse_color_scheme("v v u 1\n"), Some(egui::Theme::Dark));
+        assert_eq!(parse_color_scheme("v u 2"), Some(egui::Theme::Light));
+        assert_eq!(parse_color_scheme("v v u 0"), Some(egui::Theme::Light));
+        assert_eq!(parse_color_scheme(""), None);
+        assert_eq!(parse_color_scheme("v v u 10"), None);
+    }
+
+    #[test]
+    fn letzter_lauf_als_satz() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let s = |l: &str| last_run_sentence(l, now);
+        assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup abgeschlossen."), ("Letztes Backup vor 3 Std. erfolgreich".into(), Tone::Ok));
+        assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup mit Warnungen abgeschlossen.").1, Tone::Warn);
+        assert_eq!(s("2026-11-01 09:00:00 – ERFOLGREICH").1, Tone::Warn);
+        assert_eq!(s("2026-11-05 09:00:00 – FEHLER\nx"), ("Letztes Backup vor 3 Std. fehlgeschlagen".into(), Tone::Err));
+    }
+
+    #[test]
+    fn aufbewahrung_und_pfadteile() {
+        assert_eq!(retention_text(7, 1, 0), "7 Tage, 1 Woche");
+        assert_eq!(retention_text(0, 0, 0), "keine Regel");
+        assert_eq!(crumbs("/"), [("/".to_string(), "/".to_string())]);
+        assert_eq!(crumbs("/home/a").last().unwrap(), &("a".to_string(), "/home/a".to_string()));
     }
 }

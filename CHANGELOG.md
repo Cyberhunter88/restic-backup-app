@@ -2,6 +2,26 @@
 
 ## [Unveröffentlicht]
 
+## [0.4.4]
+
+### Neu
+- Helles und dunkles Design. Die App folgt dem System; unter „Info“ lässt sich „Hell“ oder „Dunkel“ fest wählen.
+- Einstellungen: Ein Hinweis zeigt nicht gespeicherte Änderungen an, „Verwerfen“ stellt den gespeicherten Stand wieder her.
+- Snapshots: Der Pfad über der Dateiliste ist anklickbar und führt direkt in übergeordnete Ordner.
+
+### Geändert
+- Die Oberfläche ist ruhiger gestaltet: Abschnitte mit Überschrift statt Karten, neutrale Farben, Text statt Symbolen.
+- Backup: Letzter Lauf, nächster Termin und der Grund eines Fehlschlags stehen oben. Das Protokoll ist eingeklappt und öffnet sich bei einem Lauf, einer Warnung oder einem Fehler.
+- Snapshots: Ein Klick irgendwo in die Zeile wählt den Snapshot (bisher nur auf die ID). Ziel und Optionen der Wiederherstellung stehen bei den Dateien; fehlt der Zielordner, fragt die App danach. „Repository prüfen“ und „Sperren entfernen“ liegen unter „Wartung“, das Entfernen aller Sperren fragt vorher nach.
+- Einstellungen: Seltene Optionen stehen unter „Erweitert“.
+- Zeitplan: Zustand und nächster Termin stehen oben, die Diagnose ist eingeklappt und öffnet sich bei Problemen.
+- Info: Design, Erfolgsmeldung und Update-Suche werden sofort gespeichert.
+
+### Behoben
+- Snapshots: Der Vergleich mit einem anderen Snapshot lag unterhalb des Fensters und war nicht erreichbar.
+- Backup: In kleinen Fenstern ließ sich der untere Teil nicht erreichen, und nach einem Backup erschien dessen Fortschritt auch bei anderen Aufgaben.
+- Laufende Schritte („Suche …“) erschienen grün wie ein Erfolg.
+
 ## [0.4.3]
 
 ### Behoben

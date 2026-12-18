@@ -6,10 +6,10 @@ mod schedule_tab;
 mod settings_tab;
 mod snapshots_tab;
 
-use crate::config::Config;
+use crate::config::{Config, ThemeChoice};
 use crate::restic::{BackupEvent, DiffEntry, Node, Snapshot};
 use crate::secrets::{self, Secret};
-use crate::ui::{self, ACCENT, ERR, MUTED, OK, WARN};
+use crate::ui::{self, Tone, pal};
 #[cfg(unix)]
 use crate::smb;
 use crate::{job, schedule, update};
@@ -59,12 +59,12 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, &'static str); 5] = [
-        (Tab::Backup, "💾", "Backup"),
-        (Tab::Snapshots, "🕓", "Snapshots"),
-        (Tab::Settings, "⚙", "Einstellungen"),
-        (Tab::Schedule, "⏰", "Zeitplan"),
-        (Tab::About, "ℹ", "Info"),
+    const ALL: [(Tab, &'static str); 5] = [
+        (Tab::Backup, "Backup"),
+        (Tab::Snapshots, "Snapshots"),
+        (Tab::Settings, "Einstellungen"),
+        (Tab::Schedule, "Zeitplan"),
+        (Tab::About, "Info"),
     ];
 }
 
@@ -78,10 +78,18 @@ struct SettingsForm {
     repo_msg: String,
 }
 
+/// Ansicht unter der Snapshot-Liste.
+#[derive(PartialEq, Clone, Copy)]
+enum SnapPane {
+    Files,
+    Compare,
+}
+
 /// Zustand des Tabs „Snapshots“.
 struct SnapshotView {
     snapshots: Vec<Snapshot>,
     loaded: bool,
+    pane: SnapPane,
     compare_with: Option<String>,
     diff: Option<Vec<DiffEntry>>,
     diff_msg: String,
@@ -97,7 +105,8 @@ struct SnapshotView {
     /// Treffer der Dateisuche (`None` = normale Ordneransicht)
     found: Option<Vec<Node>>,
     restore_target: String,
-    unlock_all: bool,
+    /// „Alle Sperren entfernen“ wartet auf die Bestätigung
+    confirm_unlock: bool,
     restored_to: Option<String>,
     /// Wiederherstellen an den Originalort statt in den Zielordner
     restore_in_place: bool,
@@ -112,6 +121,7 @@ impl Default for SnapshotView {
         Self {
             snapshots: vec![],
             loaded: false,
+            pane: SnapPane::Files,
             compare_with: None,
             diff: None,
             diff_msg: String::new(),
@@ -125,7 +135,7 @@ impl Default for SnapshotView {
             find_term: String::new(),
             found: None,
             restore_target: String::new(),
-            unlock_all: false,
+            confirm_unlock: false,
             restored_to: None,
             restore_in_place: false,
             restore_overwrite: crate::restore::Overwrite::Always,
@@ -138,6 +148,8 @@ impl Default for SnapshotView {
 /// Diagnose im Tab „Zeitplan“ (einmal geladen statt bei jedem Frame abgefragt) und die Eingabe einer neuen Uhrzeit.
 struct ScheduleDiag {
     status: Option<schedule::Status>,
+    /// Zeitplan ist eingerichtet
+    activated: bool,
     check: String,
     log: Vec<(String, String)>,
     last_success: Option<chrono::NaiveDateTime>,
@@ -149,12 +161,14 @@ struct ScheduleDiag {
 
 impl Default for ScheduleDiag {
     fn default() -> Self {
-        Self { status: None, check: String::new(), log: vec![], last_success: None, failures: None, mount_ready: true, new_time: "12:00".into() }
+        Self { status: None, activated: false, check: String::new(), log: vec![], last_success: None, failures: None, mount_ready: true, new_time: "12:00".into() }
     }
 }
 
 pub struct App {
     cfg: Config,
+    /// Zuletzt gespeicherter Stand; weicht `cfg` ab, gibt es ungespeicherte Änderungen
+    saved: Config,
     /// Die Konfigurationsdatei ist nicht lesbar (Grund); `cfg` enthält dann nur Standardwerte
     cfg_error: Option<String>,
     tab: Tab,
@@ -168,6 +182,11 @@ pub struct App {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     busy: bool,
+    /// Die laufende Aufgabe ist ein Backup (nur dann gehört der Fortschritt auf den Backup-Tab)
+    backup_running: bool,
+    /// Fenster hatte zuletzt den Fokus (beim Wechsel das Systemdesign neu abfragen)
+    #[cfg(target_os = "linux")]
+    focused: bool,
     /// Ein Backup läuft in einem anderen Prozess (Zeitplan); die App zeigt es an und kann es abbrechen
     external_run: Option<crate::config::RunStatus>,
     external_checked: std::time::Instant,
@@ -212,6 +231,7 @@ impl App {
             Err(e) => (Config::default(), Some(crate::config::load_error_text(&e))),
         };
         let mut app = Self {
+            saved: cfg.clone(),
             cfg,
             cfg_error,
             tab: Tab::Backup,
@@ -222,6 +242,9 @@ impl App {
             tx,
             rx,
             busy: false,
+            backup_running: false,
+            #[cfg(target_os = "linux")]
+            focused: false,
             external_run: None,
             external_checked: std::time::Instant::now(),
             external_cancel: false,
@@ -246,6 +269,7 @@ impl App {
             cancel: Arc::new(AtomicBool::new(false)),
             overdue_checked: std::time::Instant::now(),
         };
+        app.reload_schedule_files();
         // Veralteten Zeitplan (nach Programm-Aktualisierung) still erneuern. Nicht mit den Standardwerten, die bei
         // einer unlesbaren Konfiguration gelten: Sie würden den eingerichteten Zeitplan ersetzen
         if app.cfg_error.is_none() {
@@ -311,6 +335,7 @@ impl App {
     fn reload_schedule_files(&mut self) {
         self.sched.log = crate::config::read_schedule_log(8);
         self.sched.last_success = crate::config::read_last_success();
+        self.sched.activated = schedule::activated_at().is_some();
         self.sched.failures = crate::config::read_schedule_failures();
         #[cfg(unix)]
         {
@@ -450,6 +475,7 @@ impl App {
                 }
                 Msg::BackupDone(r) => {
                     self.busy = false;
+                    self.backup_running = false;
                     // Ein Abbruch ist kein Fehlschlag: keine Fehlermeldung, im Verlauf als „abgebrochen“
                     let (outcome, last_line) = job::run_outcome(r.as_ref().copied().map_err(String::as_str), self.cancel.load(Ordering::Relaxed));
                     if outcome != crate::config::RunResult::Cancelled {
@@ -468,6 +494,7 @@ impl App {
                 }
                 Msg::BackupBusy(m) => {
                     self.busy = false;
+                    self.backup_running = false;
                     // Meist ein Zeitplan-Lauf, der gerade erst begonnen hat: gleich nachsehen und ihn anzeigen
                     self.external_run = crate::config::read_external_run();
                     self.external_checked = std::time::Instant::now();
@@ -581,8 +608,9 @@ impl App {
     /// Hinweis, wenn die Einstellungen beim Start nicht lesbar waren.
     fn config_error_card(&self, ui: &mut egui::Ui) {
         let Some(e) = &self.cfg_error else { return };
-        ui::card(ui, Some("Einstellungen nicht lesbar"), |ui| {
-            ui.label(RichText::new(e).color(ERR));
+        ui::notice(ui, Tone::Err, |ui| {
+            ui.label(RichText::new("Einstellungen nicht lesbar").strong());
+            ui.label(RichText::new(e).color(pal(ui).err));
             ui.label("Es gelten Standardwerte, und geplante Backups laufen nicht. Entweder die Datei reparieren und die App neu starten oder die Einstellungen neu eintragen bzw. importieren und speichern.");
             if let Ok(p) = crate::config::config_path() {
                 ui::hint(ui, &format!("Datei: {} – beim Speichern bleibt sie als Kopie mit der Endung „.defekt“ erhalten.", p.display()));
@@ -594,8 +622,22 @@ impl App {
     fn save_config(&mut self) -> anyhow::Result<()> {
         self.cfg.validate()?;
         self.cfg.save()?;
+        self.saved = self.cfg.clone();
         self.cfg_error = None;
         Ok(())
+    }
+
+    /// Gibt es Eingaben, die noch nicht gespeichert sind?
+    fn unsaved(&self) -> bool {
+        self.cfg != self.saved || !self.form.smb_pw.is_empty() || !self.form.repo_pw.is_empty()
+    }
+
+    /// Einzelne Option sofort speichern, ohne offene Änderungen der anderen Tabs mitzuspeichern. Eine unlesbare
+    /// Einstellungsdatei bleibt unangetastet; die Option gilt dann erst mit „Speichern“.
+    fn set_option(&mut self, change: impl Fn(&mut Config)) {
+        if change_option(&mut self.cfg, &mut self.saved, self.cfg_error.is_none(), change) {
+            self.status = self.saved.save().map_or_else(|e| format!("FEHLER: {e:#}"), |_| String::new());
+        }
     }
 
     fn goto(&mut self, ctx: &egui::Context, tab: Tab) {
@@ -662,42 +704,78 @@ impl App {
             }
             let _ = tx.send(Msg::BackupDone(r.map(|o| o.warnings).map_err(|e| format!("{e:#}"))));
         });
+        self.backup_running = true;
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::Panel::left("nav")
-            .exact_size(190.0)
-            .resizable(false)
-            .frame(Frame::new().fill(ui::SIDEBAR).inner_margin(Margin::same(14)))
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new("restic Backup").strong().size(19.0).color(ACCENT));
-                ui.add_space(14.0);
-                for (t, icon, name) in Tab::ALL {
-                    let sel = self.tab == t;
-                    let text = RichText::new(format!("{icon}   {name}")).size(15.5);
-                    let text = if sel { text.strong().color(egui::Color32::WHITE) } else { text };
-                    let b = egui::Button::new(text).selected(sel).frame(sel).fill(if sel { ACCENT.linear_multiply(0.55) } else { egui::Color32::TRANSPARENT }).min_size(egui::vec2(ui.available_width(), 38.0));
-                    if ui.add(b).clicked() && !sel {
-                        self.goto(&ctx, t);
-                    }
+        let p = pal(ui);
+        egui::Panel::left("nav").exact_size(168.0).resizable(false).frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(0, 14))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                ui.label(RichText::new("restic Backup").strong().size(16.0));
+            });
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (t, name) in Tab::ALL {
+                let sel = self.tab == t;
+                // Ungespeicherte Änderungen auch dann zeigen, wenn ein anderer Tab offen ist
+                let marked = t == Tab::Settings && self.unsaved();
+                let r = nav_item(ui, name, sel, marked);
+                let r = if marked { r.on_hover_text("Nicht gespeicherte Änderungen") } else { r };
+                if r.clicked() && !sel {
+                    self.goto(&ctx, t);
                 }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).color(MUTED).size(12.5));
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
                     // Das X schickt die App nur in den Hintergrund; ohne Tray-Icon ist das der einzige Weg, sie zu beenden
-                    if ui.add(egui::Button::new("Beenden").min_size(egui::vec2(ui.available_width(), 30.0))).on_hover_text("Programm ganz beenden. Das X des Fensters lässt es im Hintergrund weiterlaufen.").clicked() {
+                    if ui.add(egui::Link::new(RichText::new("Beenden").color(p.text))).on_hover_text("Programm ganz beenden. Das X des Fensters lässt es im Hintergrund weiterlaufen.").clicked() {
                         self.quit(&ctx);
                     }
-                    ui.add_space(4.0);
-                    if self.busy {
-                        // Punkte statt `ui.spinner()`: der Spinner zeichnet bei jedem Frame neu (Dauer-Last für GPU/CPU)
-                        let dots = (ui.input(|i| i.time) * 3.0) as usize % 4;
-                        ui.label(RichText::new(format!("Arbeitet {}", ".".repeat(dots))).color(MUTED));
-                    }
+                    ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(p.muted).size(12.5));
                 });
+                if self.busy || self.external_run.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        let backup = self.backup_running || self.external_run.is_some();
+                        ui.label(RichText::new(if backup { "Backup läuft …" } else { "Arbeitet …" }).color(p.accent).size(13.0));
+                    });
+                }
             });
+        });
     }
+}
+
+/// Ändert eine Option im Formular und, falls `persist`, auch im gespeicherten Stand. Liefert, ob zu speichern ist.
+fn change_option(cfg: &mut Config, saved: &mut Config, persist: bool, change: impl Fn(&mut Config)) -> bool {
+    change(cfg);
+    if persist {
+        change(saved);
+    }
+    persist
+}
+
+/// Eintrag der Seitenleiste: aktiver Tab mit Streifen am linken Rand, `marked` mit Punkt hinter dem Namen.
+fn nav_item(ui: &mut egui::Ui, name: &str, selected: bool, marked: bool) -> egui::Response {
+    let p = pal(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    if selected || r.hovered() {
+        ui.painter().rect_filled(rect, 0.0, if selected { p.bg } else { p.stripe });
+    }
+    if selected {
+        ui.painter().rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, p.accent);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.shrink(1.0), 2.0, egui::Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+    }
+    let text = ui.painter().text(rect.left_center() + egui::vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(14.5), p.text);
+    if marked {
+        ui.painter().circle_filled(text.right_center() + egui::vec2(10.0, 0.0), 3.0, p.warn);
+    }
+    r
 }
 
 impl Drop for App {
@@ -724,6 +802,24 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         self.poll_external_run();
+        ctx.set_theme(match self.cfg.theme {
+            ThemeChoice::System => egui::ThemePreference::System,
+            ThemeChoice::Hell => egui::ThemePreference::Light,
+            ThemeChoice::Dunkel => egui::ThemePreference::Dark,
+        });
+        // Hat sich das Systemdesign geändert, während ein anderes Fenster vorn war? (Windows meldet das selbst)
+        #[cfg(target_os = "linux")]
+        {
+            let focused = ctx.input(|i| i.viewport().focused == Some(true));
+            if focused && !std::mem::replace(&mut self.focused, focused) {
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    ui::detect_system_theme(&ctx);
+                    ctx.request_repaint();
+                });
+            }
+            self.focused = focused;
+        }
         // Meldungen der Aufgaben wecken die Oberfläche selbst (`spawn`); der Takt ist nur ein Rückfall
         if self.busy {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -745,12 +841,30 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sidebar(ui);
-        egui::CentralPanel::default().frame(Frame::new().fill(ui::BG).inner_margin(Margin::same(22))).show(ui, |ui| match self.tab {
+        egui::CentralPanel::default().frame(Frame::new().fill(pal(ui).bg).inner_margin(Margin::symmetric(24, 18))).show(ui, |ui| match self.tab {
             Tab::Backup => self.backup_tab(ui),
             Tab::Snapshots => self.snapshots_tab(ui),
             Tab::Settings => self.settings_tab(ui),
             Tab::Schedule => self.schedule_tab(ui),
             Tab::About => self.about_tab(ui),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_keeps_other_edits_unsaved() {
+        let mut saved = Config::default();
+        let mut cfg = saved.clone();
+        cfg.host = "neu".into();
+        assert!(change_option(&mut cfg, &mut saved, true, |c| c.notify_success = true));
+        assert!(saved.notify_success && saved.host.is_empty());
+        assert!(cfg.notify_success && cfg.host == "neu");
+        // Unlesbare Datei: der gespeicherte Stand bleibt unberührt
+        assert!(!change_option(&mut cfg, &mut saved, false, |c| c.theme = ThemeChoice::Hell));
+        assert_eq!(saved.theme, ThemeChoice::System);
     }
 }
