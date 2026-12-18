@@ -66,7 +66,7 @@ impl App {
                     if ui.add(ui::primary("Zeitplan aktivieren")).clicked() {
                         // Das Einrichten selbst (PowerShell bzw. systemctl) läuft im Hintergrund, damit das Fenster
                         // nicht einfriert; `Msg::SchedDone` bringt den Statustext und lädt die Diagnose neu
-                        match self.cfg.validate().and_then(|_| self.cfg.save()) {
+                        match self.save_config() {
                             Err(e) => self.status = format!("FEHLER: {e:#}"),
                             Ok(()) => {
                                 let (times, days, opts, summary) = (self.cfg.schedule_times.clone(), self.cfg.schedule_days, self.sched_opts(), self.schedule_summary());

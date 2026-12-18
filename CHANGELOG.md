@@ -2,6 +2,21 @@
 
 ## [Unveröffentlicht]
 
+## [0.4.3]
+
+### Behoben
+- War die Einstellungsdatei nicht lesbar (z. B. beschädigt), startete die App ohne Hinweis mit Standardwerten, konnte den eingerichteten Zeitplan damit ersetzen und überschrieb die Datei beim Speichern. Jetzt zeigt sie den Fehler an, lässt den Zeitplan in Ruhe und hebt die defekte Datei beim Speichern als `config.toml.defekt` auf. Geplante Läufe melden den Fehler im Zeitplan-Protokoll und als Desktop-Meldung (höchstens einmal täglich), statt still auszufallen.
+- Sichern mehrere Rechner in dasselbe Repository, endete ein Lauf mit einer Warnung oder einem Fehler, wenn ein anderer Rechner es gerade sperrte. Backup, Aufräumen und Prüfung warten jetzt bis zu 5 Minuten auf die Sperre (restic ab 0.16).
+- Linux: Die Datei `smb.cred` mit dem SMB-Passwort im Klartext blieb nach dem Einbinden liegen. Die App löscht sie jetzt direkt danach.
+- Einstellungen und Zustandsdateien werden vor dem Umbenennen auf die Platte geschrieben; nach einem Stromausfall bleibt keine leere Datei zurück.
+- Ließ sich ein Ordner im Snapshot nicht laden, standen unter dem neuen Pfad noch die Dateien des vorigen Ordners.
+
+### Geändert
+- Snapshots durchsuchen: Schon geöffnete Ordner erscheinen sofort, ohne restic erneut zu starten. Ordner mit sehr vielen Dateien lassen sich flüssig scrollen, lange Namen werden gekürzt (voller Name beim Überfahren).
+- Die Repository-Karte lädt schneller (ein restic-Aufruf weniger).
+- Abhängigkeiten aktualisiert, darunter `serde_json` und `url` mit bekannten Sicherheitslücken.
+- Intern: Der Workflow `audit` prüft die Abhängigkeiten wöchentlich auf bekannte Lücken. Das mitgelieferte `restic.exe` und die AppImage-Werkzeuge haben eine feste Version und werden per Prüfsumme geprüft.
+
 ## [0.4.2]
 
 ### Behoben

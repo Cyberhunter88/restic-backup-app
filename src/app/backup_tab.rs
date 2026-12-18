@@ -4,6 +4,7 @@ impl App {
     pub(super) fn backup_tab(&mut self, ui: &mut egui::Ui) {
         ui.heading("Backup");
         ui.add_space(4.0);
+        self.config_error_card(ui);
         if !self.cfg.is_ready() {
             ui::card(ui, Some("Einrichtung nötig"), |ui| {
                 ui.label("Trage zuerst NAS-Host, Freigabe und mindestens einen Quellordner ein.");

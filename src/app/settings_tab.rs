@@ -45,6 +45,7 @@ impl App {
         });
         ui.heading("Einstellungen");
         ui.add_space(4.0);
+        self.config_error_card(ui);
         if self.busy {
             ui::hint(ui, "Gesperrt, solange ein Lauf aktiv ist.");
         }
@@ -164,8 +165,7 @@ impl App {
     }
 
     fn save(&mut self) -> anyhow::Result<()> {
-        self.cfg.validate()?;
-        self.cfg.save()?;
+        self.save_config()?;
         if !self.form.smb_pw.is_empty() {
             secrets::set(Secret::Smb, &self.form.smb_pw)?;
             self.form.smb_pw.clear();

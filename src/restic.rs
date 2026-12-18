@@ -195,14 +195,18 @@ pub fn parse_backup_line(line: &str) -> Option<BackupEvent> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoStats {
     pub size: u64,
+    /// Anzahl der Snapshots; fehlt bei älteren restic-Versionen
+    pub snapshots: Option<usize>,
 }
 
 pub fn parse_stats(output: &str) -> Option<RepoStats> {
     #[derive(Deserialize)]
     struct Raw {
         total_size: u64,
+        snapshots_count: Option<usize>,
     }
-    Some(RepoStats { size: serde_json::from_str::<Raw>(output.trim()).ok()?.total_size })
+    let r: Raw = serde_json::from_str(output.trim()).ok()?;
+    Some(RepoStats { size: r.total_size, snapshots: r.snapshots_count })
 }
 
 /// Eine Änderung zwischen zwei Snapshots (`modifier`: `+` neu, `-` entfernt, `M` geändert, sonst z. B. `U`/`T`).
@@ -296,6 +300,8 @@ pub struct Tuning {
     pub read_concurrency: u32,
     /// `--no-scan` wird unterstützt
     pub no_scan: bool,
+    /// `--retry-lock` wird unterstützt
+    pub retry_lock: bool,
 }
 
 /// Version aus der Ausgabe von `restic version` („restic 0.18.1 compiled with …“).
@@ -306,7 +312,7 @@ pub fn parse_version(out: &str) -> Option<(u32, u32)> {
 }
 
 /// Einstellungen zur Beschleunigung, die es erst in neueren restic-Versionen gibt (`--pack-size` ab 0.14,
-/// `--read-concurrency` und `--no-scan` ab 0.15, `-o local.connections` ab 0.17); ältere Versionen (z. B. 0.14
+/// `--read-concurrency` und `--no-scan` ab 0.15, `--retry-lock` ab 0.16, `-o local.connections` ab 0.17); ältere Versionen (z. B. 0.14
 /// aus Debian 12) würden sonst mit „unknown flag/option“ scheitern. Unbekannte Version: nichts davon.
 pub fn tuning_for(version: Option<(u32, u32)>) -> Tuning {
     let v = version.unwrap_or((0, 0));
@@ -315,7 +321,19 @@ pub fn tuning_for(version: Option<(u32, u32)>) -> Tuning {
         connections: if v >= (0, 17) { 8 } else { 0 },
         read_concurrency: if v >= (0, 15) { 4 } else { 0 },
         no_scan: v >= (0, 15),
+        retry_lock: v >= (0, 16),
     }
+}
+
+/// So lange wartet restic, wenn ein anderer Rechner das Repository gerade sperrt (z. B. sein Backup oder Prune).
+const RETRY_LOCK: &str = "5m";
+
+/// Ergänzt `--retry-lock` direkt nach dem Unterbefehl, sofern die restic-Version es kennt.
+pub fn with_retry_lock(mut args: Vec<String>, version: Option<(u32, u32)>) -> Vec<String> {
+    if tuning_for(version).retry_lock {
+        args.splice(1..1, ["--retry-lock".to_string(), RETRY_LOCK.to_string()]);
+    }
+    args
 }
 
 pub fn backup_args(o: &BackupOptions) -> Vec<String> {
@@ -511,7 +529,7 @@ impl Restic {
         if daily + weekly + monthly == 0 {
             bail!("Keine Aufbewahrungsregel gesetzt – forget würde nichts behalten");
         }
-        self.run_cancellable(&forget_args(daily, weekly, monthly, host, prune), cancel).map(|_| ())
+        self.run_cancellable(&with_retry_lock(forget_args(daily, weekly, monthly, host, prune), self.version()), cancel).map(|_| ())
     }
 
     /// Abbrechbar: `stats` liest den ganzen Index über SMB.
@@ -526,7 +544,7 @@ impl Restic {
 
     /// Prüft die Struktur und liest einen Teil der Daten (`--read-data-subset=N%`); abbrechbar.
     pub fn check_subset(&self, percent: u32, cancel: &AtomicBool) -> Result<()> {
-        self.run_cancellable(&["check".into(), "--with-cache".into(), format!("--read-data-subset={percent}%")], cancel).map(|_| ())
+        self.run_cancellable(&with_retry_lock(vec!["check".into(), "--with-cache".into(), format!("--read-data-subset={percent}%")], self.version()), cancel).map(|_| ())
     }
 
     /// Entfernt Repository-Sperren (`restic unlock`, mit `remove_all` auch aktive).
@@ -535,7 +553,7 @@ impl Restic {
     }
 
     pub fn check(&self, cancel: &AtomicBool) -> Result<()> {
-        self.run_cancellable(&Self::s(&["check"]), cancel).map(|_| ())
+        self.run_cancellable(&with_retry_lock(Self::s(&["check"]), self.version()), cancel).map(|_| ())
     }
 
     /// Startet restic, reicht jede Zeile der Standardausgabe (samt Zeilenende) an `on_line` und beendet den Prozess,
@@ -607,7 +625,7 @@ impl Restic {
     /// Führt ein Backup aus. Exit-Code 3 (einige Dateien nicht lesbar) gilt als Warnung, nicht als Fehler.
     pub fn backup(&self, opts: &BackupOptions, cancel: &AtomicBool, mut on_event: impl FnMut(BackupEvent)) -> Result<BackupOutcome> {
         let mut got_summary = false;
-        let s = self.run_streaming(&backup_args(opts), cancel, |line| {
+        let s = self.run_streaming(&with_retry_lock(backup_args(opts), self.version()), cancel, |line| {
             if let Some(ev) = parse_backup_line(line) {
                 got_summary |= matches!(ev, BackupEvent::Summary { .. });
                 on_event(ev);
@@ -695,7 +713,8 @@ kein json
 
     #[test]
     fn stats_parsed() {
-        assert_eq!(parse_stats("{\"total_size\":2048,\"total_blob_count\":3}\n"), Some(RepoStats { size: 2048 }));
+        assert_eq!(parse_stats("{\"total_size\":2048,\"total_blob_count\":3}\n"), Some(RepoStats { size: 2048, snapshots: None }));
+        assert_eq!(parse_stats("{\"total_size\":1,\"snapshots_count\":7}"), Some(RepoStats { size: 1, snapshots: Some(7) }));
         assert_eq!(parse_stats("kaputt"), None);
     }
 
@@ -703,6 +722,14 @@ kein json
     fn forget_skips_zero() {
         assert_eq!(forget_args(7, 0, 6, "", false), ["forget", "--keep-daily", "7", "--keep-monthly", "6"]);
         assert_eq!(forget_args(1, 0, 0, "pc", true), ["forget", "--prune", "--max-unused", "10%", "--host", "pc", "--keep-daily", "1"]);
+    }
+
+    #[test]
+    fn retry_lock_only_if_supported() {
+        let args = || forget_args(1, 0, 0, "", false);
+        assert_eq!(with_retry_lock(args(), Some((0, 16))), ["forget", "--retry-lock", "5m", "--keep-daily", "1"]);
+        assert_eq!(with_retry_lock(args(), Some((0, 15))), args());
+        assert_eq!(with_retry_lock(args(), None), args());
     }
 
     #[test]
@@ -766,9 +793,10 @@ kein json
         assert_eq!(parse_version("restic 0.19.1 compiled with go1.26.4 on windows/amd64
 "), Some((0, 19)));
         assert_eq!(parse_version("kaputt"), None);
-        let full = Tuning { pack_size_mib: 64, connections: 8, read_concurrency: 4, no_scan: true };
+        let full = Tuning { pack_size_mib: 64, connections: 8, read_concurrency: 4, no_scan: true, retry_lock: true };
         assert_eq!(tuning_for(Some((0, 19))), full);
         assert_eq!(tuning_for(Some((0, 16))), Tuning { connections: 0, ..full });
+        assert_eq!(tuning_for(Some((0, 15))), Tuning { connections: 0, retry_lock: false, ..full });
         // Debian 12 liefert 0.14: weder `--read-concurrency` noch `--no-scan`
         assert_eq!(tuning_for(Some((0, 14))), Tuning { pack_size_mib: 64, ..Default::default() });
         assert_eq!(tuning_for(Some((0, 13))), Tuning::default());

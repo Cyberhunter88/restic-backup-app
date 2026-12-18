@@ -28,7 +28,8 @@ enum Msg {
     /// Es läuft schon ein Backup (kein Fehlschlag, wird nicht als solcher verbucht)
     BackupBusy(String),
     Snaps(Result<Vec<Snapshot>, String>),
-    Nodes(Result<Vec<Node>, String>),
+    /// Inhalt eines Ordners: `(Snapshot-ID, Ordner)` und seine Einträge
+    Nodes((String, String), Result<Vec<Node>, String>),
     /// Treffer der Dateisuche im Snapshot
     Found(Result<Vec<Node>, String>),
     Info(Result<String, String>),
@@ -89,7 +90,9 @@ struct SnapshotView {
     range: ui::SnapRange,
     selected: Option<String>,
     dir: String,
-    nodes: Vec<Node>,
+    nodes: Arc<Vec<Node>>,
+    /// Schon geladene Ordner (Snapshots ändern sich nicht; jeder restic-Aufruf kostet über SMB spürbar Zeit)
+    node_cache: snapshots_tab::NodeCache,
     find_term: String,
     /// Treffer der Dateisuche (`None` = normale Ordneransicht)
     found: Option<Vec<Node>>,
@@ -117,7 +120,8 @@ impl Default for SnapshotView {
             range: ui::SnapRange::All,
             selected: None,
             dir: "/".into(),
-            nodes: vec![],
+            nodes: Arc::default(),
+            node_cache: Default::default(),
             find_term: String::new(),
             found: None,
             restore_target: String::new(),
@@ -151,6 +155,8 @@ impl Default for ScheduleDiag {
 
 pub struct App {
     cfg: Config,
+    /// Die Konfigurationsdatei ist nicht lesbar (Grund); `cfg` enthält dann nur Standardwerte
+    cfg_error: Option<String>,
     tab: Tab,
     /// Eingaben im Tab „Einstellungen“
     form: SettingsForm,
@@ -201,9 +207,13 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
-        let cfg = Config::load().unwrap_or_default();
+        let (cfg, cfg_error) = match Config::load() {
+            Ok(c) => (c, None),
+            Err(e) => (Config::default(), Some(crate::config::load_error_text(&e))),
+        };
         let mut app = Self {
             cfg,
+            cfg_error,
             tab: Tab::Backup,
             form: SettingsForm::default(),
             snap: SnapshotView::default(),
@@ -236,8 +246,9 @@ impl App {
             cancel: Arc::new(AtomicBool::new(false)),
             overdue_checked: std::time::Instant::now(),
         };
-        // Veralteten Zeitplan (nach Programm-Aktualisierung) still erneuern
-        {
+        // Veralteten Zeitplan (nach Programm-Aktualisierung) still erneuern. Nicht mit den Standardwerten, die bei
+        // einer unlesbaren Konfiguration gelten: Sie würden den eingerichteten Zeitplan ersetzen
+        if app.cfg_error.is_none() {
             let (times, days, opts) = (app.cfg.schedule_times.clone(), app.cfg.schedule_days, app.sched_opts());
             std::thread::spawn(move || {
                 let _ = schedule::refresh_if_outdated(&times, &days, opts);
@@ -335,7 +346,7 @@ impl App {
             return;
         }
         self.overdue_checked = std::time::Instant::now();
-        if !self.busy && self.external_run.is_none() && self.active_pause().is_none() && schedule::activated_at().is_some() {
+        if self.cfg_error.is_none() && !self.busy && self.external_run.is_none() && self.active_pause().is_none() && schedule::activated_at().is_some() {
             crate::scheduled::warn_if_overdue(chrono::Local::now().naive_local(), &self.cfg);
         }
     }
@@ -477,10 +488,13 @@ impl App {
                         Err(e) => self.status = format!("FEHLER: {e}"),
                     }
                 }
-                Msg::Nodes(r) => {
+                Msg::Nodes(key, r) => {
                     self.busy = false;
                     match r {
-                        Ok(n) => self.snap.nodes = n,
+                        Ok(n) => {
+                            self.snap.nodes = Arc::new(n);
+                            self.snap.node_cache.insert(key, self.snap.nodes.clone());
+                        }
                         Err(e) => self.status = format!("FEHLER: {e}"),
                     }
                 }
@@ -562,6 +576,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Hinweis, wenn die Einstellungen beim Start nicht lesbar waren.
+    fn config_error_card(&self, ui: &mut egui::Ui) {
+        let Some(e) = &self.cfg_error else { return };
+        ui::card(ui, Some("Einstellungen nicht lesbar"), |ui| {
+            ui.label(RichText::new(e).color(ERR));
+            ui.label("Es gelten Standardwerte, und geplante Backups laufen nicht. Entweder die Datei reparieren und die App neu starten oder die Einstellungen neu eintragen bzw. importieren und speichern.");
+            if let Ok(p) = crate::config::config_path() {
+                ui::hint(ui, &format!("Datei: {} – beim Speichern bleibt sie als Kopie mit der Endung „.defekt“ erhalten.", p.display()));
+            }
+        });
+    }
+
+    /// Schreibt die Einstellungen; danach ist die Datei wieder gültig.
+    fn save_config(&mut self) -> anyhow::Result<()> {
+        self.cfg.validate()?;
+        self.cfg.save()?;
+        self.cfg_error = None;
+        Ok(())
     }
 
     fn goto(&mut self, ctx: &egui::Context, tab: Tab) {

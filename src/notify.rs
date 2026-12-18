@@ -47,6 +47,11 @@ fn show(title: &str, body: &str) {
     let _ = n.show();
 }
 
+/// Der Zeitplan kann die Einstellungen nicht lesen und sichert deshalb nicht.
+pub fn config_unreadable() {
+    show("Backup nicht möglich", "Die Einstellungen sind nicht lesbar, deshalb läuft kein geplantes Backup. Bitte die App öffnen.");
+}
+
 /// Meldung „überfällig“ senden; Fehler dabei werden ignoriert.
 pub fn backup_overdue(days: i64) {
     let (title, body) = overdue_message(days);

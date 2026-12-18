@@ -87,7 +87,12 @@ pub struct RepoOverview {
 pub fn repo_overview(cfg: &Config, cancel: &AtomicBool) -> Result<RepoOverview> {
     let r = open(cfg)?;
     let stats = r.stats(cancel)?;
-    Ok(RepoOverview { size: stats.size, snapshots: r.snapshots()?.len(), free: smb::free_space(&r.repo) })
+    // Neuere restic-Versionen zählen die Snapshots gleich mit; das spart einen weiteren Aufruf über SMB
+    let snapshots = match stats.snapshots {
+        Some(n) => n,
+        None => r.snapshots()?.len(),
+    };
+    Ok(RepoOverview { size: stats.size, snapshots, free: smb::free_space(&r.repo) })
 }
 
 /// Warntext, wenn auf dem NAS weniger als `min_gb` GB frei sind (0 = aus, unbekannter Platz = keine Warnung).
@@ -409,7 +414,9 @@ mod tests {
         backup_sources(&r, &cfg, "testhost", &AtomicBool::new(false), |_| {}, |_| {}).unwrap();
         let snaps = r.snapshots().unwrap();
         assert_eq!(snaps.len(), 2);
-        assert!(r.stats(&AtomicBool::new(false)).unwrap().size > 0);
+        let stats = r.stats(&AtomicBool::new(false)).unwrap();
+        assert!(stats.size > 0);
+        assert!(stats.snapshots.is_none_or(|n| n == 2));
         r.check_subset(50, &AtomicBool::new(false)).unwrap();
         let diff = r.diff(&snaps[0].id, &snaps[1].id).unwrap();
         assert!(diff.iter().any(|e| e.modifier == "+" && e.path.ends_with("neu.txt")));
