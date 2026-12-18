@@ -3,6 +3,16 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Design des Fensters.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Hell,
+    Dunkel,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -51,6 +61,8 @@ pub struct Config {
     pub notify_success: bool,
     /// Beim Start der App (höchstens einmal täglich) nach einer neuen Version suchen
     pub check_updates: bool,
+    /// Helles oder dunkles Fenster (Standard: wie das System)
+    pub theme: ThemeChoice,
     /// Alte Einstellung (nur zum Übernehmen älterer Konfigurationen)
     #[serde(skip_serializing)]
     schedule_time: String,
@@ -89,6 +101,7 @@ impl Default for Config {
             warn_free_gb: 20,
             notify_success: false,
             check_updates: true,
+            theme: ThemeChoice::System,
             schedule_time: String::new(),
             restic_bin: default_restic_bin(),
             backup_host: String::new(),
@@ -735,6 +748,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_is_optional_and_roundtrips() {
+        let old: Config = toml::from_str("host = \"nas\"").unwrap();
+        assert_eq!(old.theme, ThemeChoice::System);
+        let text = toml::to_string(&Config { theme: ThemeChoice::Hell, ..old }).unwrap();
+        assert!(text.contains("theme = \"hell\""));
+        assert_eq!(toml::from_str::<Config>(&text).unwrap().theme, ThemeChoice::Hell);
+    }
 
     #[test]
     fn schedule_failures_format_and_streak() {
