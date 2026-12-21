@@ -104,11 +104,13 @@ pub fn is_due(last_success: Option<NaiveDateTime>, slot: Option<NaiveDateTime>) 
     slot.is_some_and(|s| last_success.is_none_or(|l| l < s))
 }
 
-/// Maskiert einen Pfad für `ExecStart="…"`: systemd wertet `%` (Specifier) und `$` (Variablen) aus,
-/// `\` und `"` brauchen einen Backslash.
+/// Maskiert die Programmdatei für `ExecStart="…"`: systemd wertet `%` (Specifier) aus, `\` und `"` brauchen einen
+/// Backslash. `$` bleibt, wie es ist: Im Programmpfad (erstes Wort) ersetzt systemd keine Variablen, ein `$$` stünde
+/// dort wörtlich und der Zeitplan fände die Datei nicht (`systemd.service`, „the program to execute may not be a
+/// variable“; geprüft im Test `systemd_accepts_units`).
 #[cfg_attr(windows, allow(dead_code))]
 fn systemd_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$")
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
 }
 
 /// Dienst- und Timer-Datei für systemd. Der Timer feuert zu den Uhrzeiten, beim Start der
@@ -500,7 +502,7 @@ mod tests {
         assert!(svc.contains("ExecStart=\"/opt/app\" --scheduled"));
         assert!(!svc.contains("ConditionACPower"));
         assert!(svc.contains("Nice=10") && svc.contains("IOSchedulingClass=idle"));
-        assert_eq!(systemd_escape("/opt/50%/a$b"), "/opt/50%%/a$$b");
+        assert_eq!(systemd_escape("/opt/50%/a$b"), "/opt/50%%/a$b");
         for want in ["OnCalendar=*-*-* 02:00:00", "OnCalendar=*:0/10", "OnStartupSec=2min", "Persistent=true"] {
             assert!(timer.contains(want), "{want}");
         }
@@ -571,6 +573,31 @@ mod tests {
         assert!(st.installed && !st.active && st.last_run.is_none());
         assert_eq!(st.result.as_deref(), Some("noch nie gestartet"));
         assert_eq!(result_text("2147942402"), "Fehlercode 0x80070002");
+    }
+
+    /// Lässt systemd selbst die erzeugten Units prüfen (Syntax, Schlüssel, `OnCalendar`-Ausdrücke). Ohne
+    /// `systemd-analyze` (z. B. Windows) wird der Test übersprungen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_accepts_units() {
+        if Command::new("systemd-analyze").arg("--version").output().is_err() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        // Ein Pfad mit Leerzeichen und Sonderzeichen, die maskiert werden müssen
+        let exe = d.path().join("mein Programm %1 $x");
+        std::fs::copy("/bin/true", &exe).unwrap();
+        for (days, opts) in [([true; 7], Options::default()), ([true, false, true, false, true, false, false], Options { only_on_ac: true, wake_to_run: true })] {
+            let calendar = calendar_lines(&["02:00".into(), "14:30".into()], &days).unwrap().join("\n");
+            let (service, timer) = systemd_units(&exe, &calendar, opts);
+            std::fs::write(d.path().join("restic-backup-app.service"), service).unwrap();
+            std::fs::write(d.path().join("restic-backup-app.timer"), timer).unwrap();
+            let out = Command::new("systemd-analyze").args(["verify", "--man=no"]).arg(d.path().join("restic-backup-app.timer")).arg(d.path().join("restic-backup-app.service")).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            // Nur Meldungen zu unseren Dateien zählen (andere Units des Systems können eigene Warnungen haben)
+            let ours: Vec<&str> = err.lines().filter(|l| l.contains("restic-backup-app")).collect();
+            assert!(out.status.success() && ours.is_empty(), "{err}");
+        }
     }
 
     /// Registriert den Task unter einem Testnamen in der echten Aufgabenplanung, prüft die Trigger und löscht

@@ -75,8 +75,33 @@ impl App {
         }
     }
 
+    /// „Im Dateimanager öffnen“: Snapshots per `restic mount` als Ordner (Linux, FUSE). Der Ordner liegt im
+    /// Datenverzeichnis, das nie gesichert wird; er bleibt eingehängt, bis „Ordneransicht schließen“ oder die App endet.
+    #[cfg(target_os = "linux")]
+    fn browse_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: &str) {
+        let short_id = self.snap.snapshots.iter().find(|s| s.id == id).map(|s| s.short_id.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.chars().take(8).collect());
+        if let Some(path) = self.browse.as_ref().map(|m| m.path.clone()) {
+            if ui.button("Ordneransicht schließen").on_hover_text("Hängt die Snapshot-Ordner wieder aus").clicked()
+                && let Some(m) = self.browse.take()
+            {
+                // Aushängen kann ein paar Sekunden dauern: nicht im Zeichen-Thread
+                std::thread::spawn(move || drop(m));
+            }
+            if ui.button("Im Dateimanager öffnen").clicked() {
+                update::open_url(&path.join("ids").join(&short_id).to_string_lossy());
+            }
+        } else if ui.add_enabled(!self.busy, egui::Button::new("Im Dateimanager öffnen")).on_hover_text("Zeigt die Snapshots als Ordner (restic mount, braucht FUSE)").clicked() {
+            let cfg = self.cfg.clone();
+            self.status = "Stelle Snapshots als Ordner bereit …".into();
+            self.spawn(ctx, move |tx| {
+                let r = crate::config::data_dir().and_then(|d| job::open(&cfg)?.mount_browse(&d.join("browse")));
+                let _ = tx.send(Msg::Browse(r.map_err(|e| format!("{e:#}")), short_id));
+            });
+        }
+    }
+
     /// Status der letzten bzw. laufenden Aufgabe, mit Fortschritt und „Abbrechen“.
-    fn task_line(&mut self, ui: &mut egui::Ui) {
+    fn task_line(&self, ui: &mut egui::Ui) {
         if self.status.is_empty() && self.snap.restored_to.is_none() && !(self.busy && self.cancellable) {
             return;
         }
@@ -109,6 +134,16 @@ impl App {
                     crate::config::write_last_check(r.is_ok());
                 }
                 let _ = tx.send(Msg::Info(r.map(|_| "Repository ist in Ordnung.".to_string()).map_err(|e| format!("{e:#}"))));
+            });
+            self.cancellable = true;
+        }
+        if ui.button("Probe-Wiederherstellung").on_hover_text("Stellt einige zufällige Dateien des neuesten Snapshots in einen Prüfordner wieder her, prüft sie und löscht sie wieder").clicked() {
+            let cfg = self.cfg.clone();
+            self.status = "Probe-Wiederherstellung läuft …".into();
+            let cancel = self.cancel.clone();
+            self.spawn(ctx, move |tx| {
+                let r = job::open(&cfg).and_then(|r| job::sample_restore(&r, &job::backup_host(&cfg), &cancel));
+                let _ = tx.send(Msg::Info(r.map_err(|e| format!("{e:#}"))));
             });
             self.cancellable = true;
         }
@@ -277,6 +312,8 @@ impl App {
                 if ui.add_enabled(!self.busy, egui::Button::new("Ganzen Snapshot wiederherstellen")).clicked() {
                     restore = Some(None);
                 }
+                #[cfg(target_os = "linux")]
+                self.browse_buttons(ui, ctx, id);
             });
         });
         ui.horizontal(|ui| {

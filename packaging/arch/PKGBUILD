@@ -1,5 +1,5 @@
 # Maintainer: Cyberhunter88
-# Baut das Paket aus dem Repo, in dem diese Datei liegt (kein Download nötig, das Repo ist privat).
+# Baut das Paket aus dem lokalen Repo, in dem diese Datei liegt (kein Download nötig, baut den ausgecheckten Stand).
 # Installieren/Aktualisieren: packaging/arch/install.sh
 _root="$(realpath "$startdir/../..")"
 pkgname=restic-backup-app
@@ -25,4 +25,6 @@ package() {
   install -Dm755 "$srcdir/target/release/restic-backup-app" "$pkgdir/usr/bin/restic-backup-app"
   install -Dm644 packaging/linux/restic-backup-app.desktop "$pkgdir/usr/share/applications/restic-backup-app.desktop"
   install -Dm644 packaging/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/restic-backup-app.png"
+  # MIT verlangt, den Lizenztext mitzuliefern (Arch: /usr/share/licenses/<paket>/)
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

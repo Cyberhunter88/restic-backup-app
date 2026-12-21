@@ -304,6 +304,31 @@ pub fn log_time(time: &str) -> String {
     chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S").map_or(time.to_string(), |t| t.format("%d.%m. %H:%M").to_string())
 }
 
+/// Fortschrittszeile eines Backups: verarbeitete Menge, Durchschnittstempo und, wenn restic vorab gezählt hat,
+/// die geschätzte Restzeit. Ohne Vorabzählung (`--no-scan`) gibt es keine Gesamtmenge und keine Restzeit.
+pub fn progress_line(files_done: u64, total_files: u64, bytes_done: u64, total_bytes: u64, secs_elapsed: u64, secs_remaining: u64) -> String {
+    let mut s = if total_bytes > 0 {
+        format!("{} von {}", human_bytes(bytes_done), human_bytes(total_bytes))
+    } else {
+        format!("{files_done} Dateien, {} verarbeitet", human_bytes(bytes_done))
+    };
+    if total_files > 0 {
+        s = format!("{files_done} von {total_files} Dateien, {s}");
+    }
+    // Erst nach ein paar Sekunden ist das Tempo aussagekräftig
+    if secs_elapsed >= 5 {
+        s.push_str(&format!(" · {}/s", human_bytes(bytes_done / secs_elapsed)));
+    }
+    if secs_remaining > 0 {
+        s.push_str(&match secs_remaining {
+            0..60 => " · gleich fertig".to_string(),
+            60..3600 => format!(" · noch ca. {} min", secs_remaining.div_ceil(60)),
+            _ => format!(" · noch ca. {} h {} min", secs_remaining / 3600, (secs_remaining % 3600) / 60),
+        });
+    }
+    s
+}
+
 /// Aufbewahrung in Worten, z. B. „7 Tage, 4 Wochen, 6 Monate“ (Nullen entfallen).
 pub fn retention_text(keep: crate::restic::Retention) -> String {
     let parts: Vec<String> = [(keep.daily, "Tag", "Tage"), (keep.weekly, "Woche", "Wochen"), (keep.monthly, "Monat", "Monate"), (keep.yearly, "Jahr", "Jahre")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect();
@@ -505,6 +530,13 @@ mod tests {
         assert_eq!(retention_text(keep(7, 1, 0, 0)), "7 Tage, 1 Woche");
         assert_eq!(retention_text(keep(0, 0, 6, 2)), "6 Monate, 2 Jahre");
         assert_eq!(retention_text(keep(0, 0, 0, 0)), "keine Regel");
+        // Ohne Vorabzählung: Menge und Tempo (erst ab 5 s)
+        assert_eq!(progress_line(10, 0, 4096, 0, 2, 0), "10 Dateien, 4.0 KB verarbeitet");
+        assert_eq!(progress_line(10, 0, 10 * 1024 * 1024, 0, 10, 0), "10 Dateien, 10.0 MB verarbeitet · 1.0 MB/s");
+        // Mit Vorabzählung: auch Gesamtmenge und Restzeit
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 90), "5 von 20 Dateien, 1.0 KB von 4.0 KB · noch ca. 2 min");
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 3720), "5 von 20 Dateien, 1.0 KB von 4.0 KB · noch ca. 1 h 2 min");
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 30), "5 von 20 Dateien, 1.0 KB von 4.0 KB · gleich fertig");
         assert_eq!(crumbs("/"), [("/".to_string(), "/".to_string())]);
         assert_eq!(crumbs("/home/a").last().unwrap(), &("a".to_string(), "/home/a".to_string()));
     }

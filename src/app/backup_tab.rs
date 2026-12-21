@@ -54,9 +54,12 @@ impl App {
             let title = self.log.iter().rev().find(|l| !l.starts_with("Snapshot")).cloned().unwrap_or_else(|| "Backup startet …".into());
             ui.label(RichText::new(title).size(17.0));
             ui.horizontal(|ui| {
-                if self.progress_text.is_empty() {
-                    ui.add(ui::progress(self.progress, bar_width(ui)));
-                } else {
+                // Ohne Vorabzählung gibt es keinen Prozentwert: dann nur der Text
+                if self.progress_scanned || self.progress_text.is_empty() {
+                    let w = if self.progress_text.is_empty() { bar_width(ui) } else { 200.0 };
+                    ui.add(ui::progress(self.progress, w));
+                }
+                if !self.progress_text.is_empty() {
                     ui.label(&self.progress_text);
                 }
                 let cancelling = self.cancel.load(Ordering::Relaxed);

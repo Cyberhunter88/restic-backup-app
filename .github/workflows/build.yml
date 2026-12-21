@@ -100,6 +100,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo test --release
+      # Den Zeitplan-Task wirklich in der Aufgabenplanung des Runners anlegen, seine Trigger prüfen und wieder löschen
+      # (lokal nur mit `-- --ignored`); fängt Fehler im PowerShell-Skript ab, die der Textvergleich nicht sieht
+      - name: Windows – Zeitplan in der Aufgabenplanung registrieren
+        if: runner.os == 'Windows'
+        run: cargo test --release live_register -- --ignored --nocapture
       - run: cargo build --release
 
       - name: Linux – .deb und AppImage

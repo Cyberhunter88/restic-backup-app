@@ -117,6 +117,65 @@ pub fn run_outcome(result: Result<bool, &str>, cancelled: bool) -> (RunResult, S
     }
 }
 
+/// Rechnername der Snapshots: der eingestellte, sonst der des Rechners.
+pub fn backup_host(cfg: &Config) -> String {
+    if cfg.backup_host.trim().is_empty() { local_hostname() } else { cfg.backup_host.trim().to_string() }
+}
+
+/// Probe-Wiederherstellung: so viele zufällige Dateien, jede höchstens so groß (zusammen höchstens 80 MiB über SMB).
+const SAMPLE_FILES: usize = 10;
+const SAMPLE_MAX_SIZE: u64 = 8 * 1024 * 1024;
+
+/// Startwert für die Zufallsauswahl: Uhrzeit und Prozess-ID reichen, kryptografisch muss es nicht sein.
+fn sample_seed() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    t ^ (u64::from(std::process::id()) << 32)
+}
+
+/// Probe-Wiederherstellung: stellt zufällige Dateien des neuesten Snapshots dieses Rechners (sonst des neuesten
+/// überhaupt) in einen Prüfordner im Datenverzeichnis wieder her, lässt restic den Inhalt prüfen (`--verify`),
+/// vergleicht die Größen und löscht den Ordner wieder. Anders als `check` zeigt das, dass sich Dateien wirklich
+/// zurückholen lassen. Liefert die Erfolgsmeldung.
+pub fn sample_restore(r: &Restic, host: &str, cancel: &AtomicBool) -> Result<String> {
+    sample_restore_into(r, host, &crate::config::data_dir()?.join("restore-test"), cancel)
+}
+
+fn sample_restore_into(r: &Restic, host: &str, target: &std::path::Path, cancel: &AtomicBool) -> Result<String> {
+    let snaps = r.snapshots()?;
+    let snap = snaps.iter().rev().find(|s| s.hostname == host).or(snaps.last()).context("Das Repository enthält noch keinen Snapshot")?;
+    let mut sampler = crate::restore::Sampler::new(SAMPLE_FILES, SAMPLE_MAX_SIZE, sample_seed());
+    r.sample_files(&snap.id, &mut sampler, cancel)?;
+    let picked = sampler.picked;
+    if picked.is_empty() {
+        bail!("Im Snapshot {} gibt es keine passenden Dateien für die Probe", &snap.id[..8.min(snap.id.len())]);
+    }
+    // Rest eines abgebrochenen Laufs entfernen; der Ordner liegt im Datenverzeichnis und wird nie gesichert
+    let _ = std::fs::remove_dir_all(target);
+    std::fs::create_dir_all(target)?;
+    let paths: Vec<String> = picked.iter().map(|n| n.path.clone()).collect();
+    let result = (|| {
+        r.restore_sample(&snap.id, &target.to_string_lossy(), &paths, cancel)?;
+        for n in &picked {
+            let p = crate::restore::restored_path(target, &n.path);
+            let len = std::fs::metadata(&p).with_context(|| format!("{} wurde nicht wiederhergestellt", n.path))?.len();
+            if len != n.size {
+                bail!("{}: {len} statt {} Bytes wiederhergestellt", n.path, n.size);
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(target);
+    result?;
+    let bytes: u64 = picked.iter().map(|n| n.size).sum();
+    Ok(format!(
+        "Probe-Wiederherstellung bestanden: {} Dateien ({}) aus Snapshot {} vom {} zurückgeholt und geprüft.",
+        picked.len(),
+        crate::ui::human_bytes(bytes),
+        &snap.id[..8.min(snap.id.len())],
+        crate::ui::short_time(&snap.time)
+    ))
+}
+
 /// So viele nicht lesbare Dateien je Lauf werden einzeln ins Protokoll geschrieben.
 const MAX_LOGGED_FILE_ERRORS: usize = 10;
 
@@ -214,7 +273,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
     log("Verbinde mit NAS …".into());
     // Zeitplan-Lauf (headless): 2 Versuche à 30 s (die Erreichbarkeit wurde vorher geprüft), GUI-Lauf: sofort melden
     let r = if keep_mounted { open(cfg)? } else { open_with_retry(cfg, 2, std::time::Duration::from_secs(30), &mut log)? };
-    let host = if cfg.backup_host.trim().is_empty() { local_hostname() } else { cfg.backup_host.trim().to_string() };
+    let host = backup_host(cfg);
     let result = (|| {
         // Schneller Zugriffstest: restic würde bei verweigertem Zugriff (falsche Anmeldung) minutenlang
         // wiederholen; ein fehlender Ordner ist dagegen Sache von `probe` bzw. „Neues Repo anlegen“.
@@ -279,6 +338,18 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
                 Ok(()) => {
                     crate::config::write_last_check(true);
                     log("Repository-Prüfung bestanden.".into());
+                    // Mit der Prüfung zusammen: ein paar Dateien wirklich zurückholen (höchstens 80 MiB)
+                    match sample_restore(&r, &host, cancel) {
+                        Ok(m) => log(m),
+                        Err(_) if cancel.load(Ordering::Relaxed) => {
+                            log("Warnung: Probe-Wiederherstellung abgebrochen – das Backup selbst ist gesichert.".into());
+                            outcome.warnings = true;
+                        }
+                        Err(e) => {
+                            log(format!("Warnung: Probe-Wiederherstellung fehlgeschlagen: {e:#}"));
+                            outcome.warnings = true;
+                        }
+                    }
                 }
                 // Abgebrochen ist nicht fehlgeschlagen: kein Eintrag in `last-check.txt`, die Prüfung bleibt fällig
                 Err(_) if cancel.load(Ordering::Relaxed) => {
@@ -396,9 +467,30 @@ mod tests {
         let mut lines = vec![];
         let o = backup_sources(&r, &cfg, "testhost", &AtomicBool::new(false), |m| lines.push(m), |_| {}).unwrap();
         assert!(o.warnings);
+        assert!(lines.iter().any(|l| l == "Warnung: 1 von 2 Ordnern konnten nicht gesichert werden."), "{lines:?}");
         assert_eq!(r.snapshots().unwrap().len(), 1);
         cfg.sources.remove(0);
         assert!(backup_sources(&r, &cfg, "testhost", &AtomicBool::new(false), |_| {}, |_| {}).is_err());
+    }
+
+    #[test]
+    fn sample_restore_brings_files_back() {
+        if !restic_available() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (r, cfg) = setup(d.path(), &["admin", "xyz"]);
+        // Kein Snapshot: verständlicher Fehler
+        let target = d.path().join("probe");
+        assert!(sample_restore_into(&r, "testhost", &target, &AtomicBool::new(false)).is_err());
+        // Ein Name mit Leerzeichen und eine leere Datei (wird nicht gezogen)
+        std::fs::write(d.path().join("admin").join("mit leer.txt"), "x".repeat(5000)).unwrap();
+        std::fs::write(d.path().join("admin").join("leer"), "").unwrap();
+        backup_sources(&r, &cfg, "testhost", &AtomicBool::new(false), |_| {}, |_| {}).unwrap();
+        let m = sample_restore_into(&r, "testhost", &target, &AtomicBool::new(false)).unwrap();
+        assert!(m.starts_with("Probe-Wiederherstellung bestanden: 3 Dateien"), "{m}");
+        // Der Prüfordner ist danach wieder weg
+        assert!(!target.exists());
     }
 
     #[test]
