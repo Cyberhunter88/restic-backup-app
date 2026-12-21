@@ -2,8 +2,15 @@
 
 ## [Unveröffentlicht]
 
+### Neu
+- Aufbewahrung: Neue Regel „Jährlich“ (`--keep-yearly`), damit auch ältere Stände über Jahre erhalten bleiben. Standard 0 (aus), bestehende Einstellungen ändern sich nicht.
+
 ### Geändert
+- Snapshots anzeigen, durchsuchen, vergleichen und die Repository-Größe ermitteln legen keine Sperre mehr im Repository an (`--no-lock`). Das ist über SMB schneller und funktioniert auch, während ein anderer Rechner aufräumt.
 - Repository: `.gitattributes` legt LF als Zeilenende fest, auch beim Auschecken unter Windows.
+
+### Behoben
+- Unter Windows konnte ein Dateifehler („another process has locked a portion of the file“) als gesperrtes Repository gemeldet werden; die App verwies dann fälschlich auf „Sperren entfernen“.
 
 ## [0.4.4]
 

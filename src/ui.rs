@@ -305,8 +305,8 @@ pub fn log_time(time: &str) -> String {
 }
 
 /// Aufbewahrung in Worten, z. B. „7 Tage, 4 Wochen, 6 Monate“ (Nullen entfallen).
-pub fn retention_text(daily: u32, weekly: u32, monthly: u32) -> String {
-    let parts: Vec<String> = [(daily, "Tag", "Tage"), (weekly, "Woche", "Wochen"), (monthly, "Monat", "Monate")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect();
+pub fn retention_text(keep: crate::restic::Retention) -> String {
+    let parts: Vec<String> = [(keep.daily, "Tag", "Tage"), (keep.weekly, "Woche", "Wochen"), (keep.monthly, "Monat", "Monate"), (keep.yearly, "Jahr", "Jahre")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect();
     if parts.is_empty() { "keine Regel".into() } else { parts.join(", ") }
 }
 
@@ -501,8 +501,10 @@ mod tests {
 
     #[test]
     fn aufbewahrung_und_pfadteile() {
-        assert_eq!(retention_text(7, 1, 0), "7 Tage, 1 Woche");
-        assert_eq!(retention_text(0, 0, 0), "keine Regel");
+        let keep = |daily, weekly, monthly, yearly| crate::restic::Retention { daily, weekly, monthly, yearly };
+        assert_eq!(retention_text(keep(7, 1, 0, 0)), "7 Tage, 1 Woche");
+        assert_eq!(retention_text(keep(0, 0, 6, 2)), "6 Monate, 2 Jahre");
+        assert_eq!(retention_text(keep(0, 0, 0, 0)), "keine Regel");
         assert_eq!(crumbs("/"), [("/".to_string(), "/".to_string())]);
         assert_eq!(crumbs("/home/a").last().unwrap(), &("a".to_string(), "/home/a".to_string()));
     }

@@ -41,6 +41,8 @@ pub struct Config {
     pub keep_daily: u32,
     pub keep_weekly: u32,
     pub keep_monthly: u32,
+    /// Jährliche Snapshots (0 = aus, Standard: aus wie vor Einführung der Einstellung)
+    pub keep_yearly: u32,
     /// Alle so viele Tage prüft ein Zeitplan-Lauf einen Teil der Repo-Daten (0 = aus)
     pub check_interval_days: u32,
     /// Anteil der Daten (Prozent), der bei der regelmäßigen Prüfung gelesen wird
@@ -91,6 +93,7 @@ impl Default for Config {
             keep_daily: 7,
             keep_weekly: 4,
             keep_monthly: 6,
+            keep_yearly: 0,
             check_interval_days: 7,
             check_subset_percent: 5,
             schedule_times: vec!["02:00".into()],
@@ -734,10 +737,15 @@ impl Config {
         if !(1..=100).contains(&self.check_subset_percent) {
             anyhow::bail!("Der Anteil für die Repo-Prüfung muss zwischen 1 und 100 Prozent liegen");
         }
-        if self.keep_daily + self.keep_weekly + self.keep_monthly == 0 {
+        if self.retention().is_empty() {
             anyhow::bail!("Mindestens eine Aufbewahrungsregel muss größer als 0 sein");
         }
         Ok(())
+    }
+
+    /// Die Aufbewahrungsregeln für `forget`.
+    pub fn retention(&self) -> crate::restic::Retention {
+        crate::restic::Retention { daily: self.keep_daily, weekly: self.keep_weekly, monthly: self.keep_monthly, yearly: self.keep_yearly }
     }
 
     pub fn is_ready(&self) -> bool {
@@ -938,6 +946,9 @@ mod tests {
         c.keep_weekly = 0;
         c.keep_monthly = 0;
         assert!(c.validate().is_err());
+        // Nur jährlich reicht als Regel
+        c.keep_yearly = 2;
+        assert!(c.validate().is_ok());
     }
 
     #[test]
