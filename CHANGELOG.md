@@ -2,6 +2,9 @@
 
 ## [Unveröffentlicht]
 
+### Geändert
+- Repository: `.gitattributes` legt LF als Zeilenende fest, auch beim Auschecken unter Windows.
+
 ## [0.4.4]
 
 ### Neu

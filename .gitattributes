@@ -1,0 +1,6 @@
+# Zeilenenden im Repo und im Arbeitsordner immer LF, auch unter Windows
+* text=auto eol=lf
+
+# Binärdateien nie umwandeln
+*.png binary
+*.ico binary
