@@ -72,9 +72,14 @@ fn failed(status: std::process::ExitStatus, message: String) -> anyhow::Error {
 }
 
 /// Scheiterte restic, weil das Repository gesperrt ist? Exit-Code 11 (ab restic 0.17); ältere Versionen erkennt
-/// nur der Text („unable to create lock“, „repository is already locked“).
+/// nur der Text. Bewusst nur die Meldungen zur Repo-Sperre und nicht jedes „locked“: Unter Windows enthalten auch
+/// Dateifehler das Wort („another process has locked a portion of the file“).
 pub fn is_locked(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.downcast_ref::<ResticFailed>().is_some_and(|f| f.code == Some(EXIT_LOCKED))) || format!("{e:#}").contains("locked")
+    if e.chain().any(|c| c.downcast_ref::<ResticFailed>().is_some_and(|f| f.code == Some(EXIT_LOCKED))) {
+        return true;
+    }
+    let text = format!("{e:#}");
+    ["unable to create lock", "repository is already locked"].iter().any(|m| text.contains(m))
 }
 
 /// Rechnername, so wie restic ihn als Standard-Host verwendet.
@@ -328,6 +333,11 @@ pub fn tuning_for(version: Option<(u32, u32)>) -> Tuning {
 /// So lange wartet restic, wenn ein anderer Rechner das Repository gerade sperrt (z. B. sein Backup oder Prune).
 const RETRY_LOCK: &str = "5m";
 
+/// Für Aufrufe, die nur lesen (`snapshots`, `ls`, `find`, `diff`, `stats`): ohne Sperrdatei. Das spart über SMB je
+/// Aufruf das Anlegen, Erneuern und Löschen der Sperre, und die Aufrufe gelingen auch, während ein anderer Rechner
+/// das Repository exklusiv sperrt (z. B. beim `prune`). Schreibende Aufrufe und `check` behalten die Sperre.
+const NO_LOCK: &str = "--no-lock";
+
 /// Ergänzt `--retry-lock` direkt nach dem Unterbefehl, sofern die restic-Version es kennt.
 pub fn with_retry_lock(mut args: Vec<String>, version: Option<(u32, u32)>) -> Vec<String> {
     if tuning_for(version).retry_lock {
@@ -372,9 +382,25 @@ pub fn backup_args(o: &BackupOptions) -> Vec<String> {
     a
 }
 
+/// Aufbewahrungsregeln: so viele Snapshots je Zeitraum bleiben erhalten (0 = Regel aus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Retention {
+    pub daily: u32,
+    pub weekly: u32,
+    pub monthly: u32,
+    pub yearly: u32,
+}
+
+impl Retention {
+    /// Keine Regel gesetzt: `forget` würde dann nichts behalten.
+    pub fn is_empty(&self) -> bool {
+        self.daily + self.weekly + self.monthly + self.yearly == 0
+    }
+}
+
 /// `host`: nur Snapshots dieses Rechners aufräumen (wichtig bei geteilten Repos).
 /// `prune`: zusätzlich ungenutzte Daten entfernen (langsam über SMB, daher nur gelegentlich).
-pub fn forget_args(daily: u32, weekly: u32, monthly: u32, host: &str, prune: bool) -> Vec<String> {
+pub fn forget_args(keep: Retention, host: &str, prune: bool) -> Vec<String> {
     let mut a = vec!["forget".to_string()];
     if prune {
         a.extend(["--prune".into(), "--max-unused".into(), "10%".into()]);
@@ -382,7 +408,7 @@ pub fn forget_args(daily: u32, weekly: u32, monthly: u32, host: &str, prune: boo
     if !host.is_empty() {
         a.extend(["--host".into(), host.into()]);
     }
-    for (flag, n) in [("--keep-daily", daily), ("--keep-weekly", weekly), ("--keep-monthly", monthly)] {
+    for (flag, n) in [("--keep-daily", keep.daily), ("--keep-weekly", keep.weekly), ("--keep-monthly", keep.monthly), ("--keep-yearly", keep.yearly)] {
         if n > 0 {
             a.push(flag.into());
             a.push(n.to_string());
@@ -487,18 +513,18 @@ impl Restic {
     }
 
     pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
-        let out = self.run(&Self::s(&["snapshots", "--json"]))?;
+        let out = self.run(&Self::s(&["snapshots", "--json", NO_LOCK]))?;
         Ok(serde_json::from_str(&out)?)
     }
 
     pub fn ls(&self, snapshot: &str, dir: &str) -> Result<Vec<Node>> {
-        let out = self.run(&["ls".into(), "--json".into(), snapshot.into(), dir.into()])?;
+        let out = self.run(&["ls".into(), "--json".into(), NO_LOCK.into(), snapshot.into(), dir.into()])?;
         Ok(parse_ls(&out))
     }
 
     /// Sucht Dateien und Ordner nach Namen in einem Snapshot (`restic find`, ohne Beachtung der Groß-/Kleinschreibung).
     pub fn find(&self, snapshot: &str, term: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Node>> {
-        let out = self.run_cancellable(&["find".into(), "--json".into(), "--ignore-case".into(), "--snapshot".into(), snapshot.into(), find_pattern(term)], cancel)?;
+        let out = self.run_cancellable(&["find".into(), "--json".into(), NO_LOCK.into(), "--ignore-case".into(), "--snapshot".into(), snapshot.into(), find_pattern(term)], cancel)?;
         Ok(parse_find(&out, limit))
     }
 
@@ -525,21 +551,21 @@ impl Restic {
     }
 
     /// Abbrechbar: Ein Prune liest und schreibt über SMB unter Umständen lange.
-    pub fn forget(&self, daily: u32, weekly: u32, monthly: u32, host: &str, prune: bool, cancel: &AtomicBool) -> Result<()> {
-        if daily + weekly + monthly == 0 {
+    pub fn forget(&self, keep: Retention, host: &str, prune: bool, cancel: &AtomicBool) -> Result<()> {
+        if keep.is_empty() {
             bail!("Keine Aufbewahrungsregel gesetzt – forget würde nichts behalten");
         }
-        self.run_cancellable(&with_retry_lock(forget_args(daily, weekly, monthly, host, prune), self.version()), cancel).map(|_| ())
+        self.run_cancellable(&with_retry_lock(forget_args(keep, host, prune), self.version()), cancel).map(|_| ())
     }
 
     /// Abbrechbar: `stats` liest den ganzen Index über SMB.
     pub fn stats(&self, cancel: &AtomicBool) -> Result<RepoStats> {
-        let out = self.run_cancellable(&Self::s(&["stats", "--json", "--mode", "raw-data"]), cancel)?;
+        let out = self.run_cancellable(&Self::s(&["stats", "--json", NO_LOCK, "--mode", "raw-data"]), cancel)?;
         parse_stats(&out).context("Unerwartete Ausgabe von restic stats")
     }
 
     pub fn diff(&self, a: &str, b: &str) -> Result<Vec<DiffEntry>> {
-        Ok(parse_diff(&self.run(&["diff".into(), "--json".into(), a.into(), b.into()])?))
+        Ok(parse_diff(&self.run(&["diff".into(), "--json".into(), NO_LOCK.into(), a.into(), b.into()])?))
     }
 
     /// Prüft die Struktur und liest einen Teil der Daten (`--read-data-subset=N%`); abbrechbar.
@@ -720,13 +746,17 @@ kein json
 
     #[test]
     fn forget_skips_zero() {
-        assert_eq!(forget_args(7, 0, 6, "", false), ["forget", "--keep-daily", "7", "--keep-monthly", "6"]);
-        assert_eq!(forget_args(1, 0, 0, "pc", true), ["forget", "--prune", "--max-unused", "10%", "--host", "pc", "--keep-daily", "1"]);
+        let keep = |daily, weekly, monthly, yearly| Retention { daily, weekly, monthly, yearly };
+        assert_eq!(forget_args(keep(7, 0, 6, 0), "", false), ["forget", "--keep-daily", "7", "--keep-monthly", "6"]);
+        assert_eq!(forget_args(keep(1, 0, 0, 0), "pc", true), ["forget", "--prune", "--max-unused", "10%", "--host", "pc", "--keep-daily", "1"]);
+        assert_eq!(forget_args(keep(0, 0, 0, 3), "", false), ["forget", "--keep-yearly", "3"]);
+        assert!(keep(0, 0, 0, 0).is_empty());
+        assert!(!keep(0, 0, 0, 1).is_empty());
     }
 
     #[test]
     fn retry_lock_only_if_supported() {
-        let args = || forget_args(1, 0, 0, "", false);
+        let args = || forget_args(Retention { daily: 1, ..Default::default() }, "", false);
         assert_eq!(with_retry_lock(args(), Some((0, 16))), ["forget", "--retry-lock", "5m", "--keep-daily", "1"]);
         assert_eq!(with_retry_lock(args(), Some((0, 15))), args());
         assert_eq!(with_retry_lock(args(), None), args());
@@ -739,12 +769,49 @@ kein json
         assert!(!is_locked(&ResticFailed { code: Some(1), message: "Fatal: kaputt".into() }.into()));
         // Ältere restic-Versionen: nur der Text
         assert!(is_locked(&anyhow::anyhow!("unable to create lock in backend: repository is already locked by PID 1")));
+        assert!(is_locked(&anyhow::anyhow!("Fatal: repository is already locked exclusively by PID 7")));
+        // Dateisperre unter Windows ist keine Repo-Sperre
+        assert!(!is_locked(&ResticFailed { code: Some(1), message: "restic backup fehlgeschlagen: The process cannot access the file because another process has locked a portion of the file.".into() }.into()));
     }
 
     #[test]
     fn unlock_args_flag() {
         assert_eq!(unlock_args(false), ["unlock"]);
         assert_eq!(unlock_args(true), ["unlock", "--remove-all"]);
+    }
+
+    /// Lesende Aufrufe legen keine Sperrdatei an: Sie gelingen auch, wenn der Ordner `locks` schreibgeschützt ist.
+    #[cfg(unix)]
+    #[test]
+    fn read_only_calls_need_no_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        if Command::new("restic").arg("version").output().is_err() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("daten");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        let r = Restic { bin: "restic".into(), repo: d.path().join("repo").to_string_lossy().into(), password: "pw".into() };
+        r.init().unwrap();
+        let sources = [src.to_string_lossy().into_owned()];
+        let no_cancel = AtomicBool::new(false);
+        for _ in 0..2 {
+            r.backup(&BackupOptions { sources: &sources, host: "testhost", ..Default::default() }, &no_cancel, |_| {}).unwrap();
+        }
+        let locks = d.path().join("repo").join("locks");
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = (|| -> Result<()> {
+            let snaps = r.snapshots()?;
+            assert_eq!(snaps.len(), 2);
+            assert!(!r.ls(&snaps[0].id, "/")?.is_empty());
+            assert_eq!(r.find(&snaps[0].id, "a.txt", 10, &no_cancel)?.len(), 1);
+            r.diff(&snaps[0].id, &snaps[1].id)?;
+            r.stats(&no_cancel)?;
+            Ok(())
+        })();
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
     }
 
     #[test]
@@ -920,7 +987,7 @@ kein json
         }
         let restored = restored.join("a.txt");
         assert_eq!(std::fs::read_to_string(restored).unwrap(), "hallo");
-        r.forget(1, 0, 0, "", true, &AtomicBool::new(false)).unwrap();
+        r.forget(Retention { daily: 1, ..Default::default() }, "", true, &AtomicBool::new(false)).unwrap();
         r.check(&AtomicBool::new(false)).unwrap();
     }
 }

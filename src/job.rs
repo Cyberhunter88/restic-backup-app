@@ -250,7 +250,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
         if let Err(e) = r.unlock(false) {
             log(format!("Hinweis: Veraltete Sperren konnten nicht entfernt werden: {e:#}"));
         }
-        match r.forget(cfg.keep_daily, cfg.keep_weekly, cfg.keep_monthly, &host, prune, cancel) {
+        match r.forget(cfg.retention(), &host, prune, cancel) {
             Ok(()) => {
                 if prune {
                     crate::config::write_last_prune();
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(snaps.len(), 2);
         assert!(snaps.iter().all(|s| s.paths.len() == 1));
         // Aufbewahrung gilt je Ordner: beide Snapshots bleiben erhalten
-        r.forget(1, 0, 0, "testhost", true, &AtomicBool::new(false)).unwrap();
+        r.forget(crate::restic::Retention { daily: 1, ..Default::default() }, "testhost", true, &AtomicBool::new(false)).unwrap();
         assert_eq!(r.snapshots().unwrap().len(), 2);
     }
 

@@ -127,6 +127,8 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.cfg.keep_weekly).range(0..=999));
                     ui.label("Monatlich");
                     ui.add(egui::DragValue::new(&mut self.cfg.keep_monthly).range(0..=999));
+                    ui.label("Jährlich");
+                    ui.add(egui::DragValue::new(&mut self.cfg.keep_yearly).range(0..=999));
                 });
                 ui::hint(ui, "So viele Snapshots pro Zeitraum bleiben erhalten, ältere werden nach jedem Backup entfernt.");
             });

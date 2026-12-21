@@ -135,7 +135,7 @@ impl App {
                     ui.label(if self.sched.activated { self.schedule_summary() } else { "nicht eingerichtet".into() });
                 });
                 fact(ui, "Aufbewahrung", |ui| {
-                    ui.label(ui::retention_text(self.cfg.keep_daily, self.cfg.keep_weekly, self.cfg.keep_monthly));
+                    ui.label(ui::retention_text(self.cfg.retention()));
                 });
                 fact(ui, "Repository", |ui| {
                     ui.horizontal_wrapped(|ui| {
