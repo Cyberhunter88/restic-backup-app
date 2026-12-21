@@ -127,9 +127,9 @@ fn stop_child(child: &Mutex<std::process::Child>, done: &AtomicBool) {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Zähler für spätere Statusanzeige
 pub enum BackupEvent {
-    Progress { percent: f64, files_done: u64, total_files: u64, bytes_done: u64, total_bytes: u64 },
+    /// `total_*` und `seconds_remaining` sind 0, wenn restic nicht vorab zählt (`--no-scan`)
+    Progress { percent: f64, files_done: u64, total_files: u64, bytes_done: u64, total_bytes: u64, seconds_elapsed: u64, seconds_remaining: u64 },
     Summary { snapshot_id: String, files_new: u64, data_added: u64 },
     /// Eine Datei konnte nicht gelesen werden (z. B. von einem anderen Programm gesperrt); das Backup läuft weiter
     FileError(String),
@@ -170,6 +170,10 @@ struct RawEvent {
     #[serde(default)]
     total_bytes: u64,
     #[serde(default)]
+    seconds_elapsed: u64,
+    #[serde(default)]
+    seconds_remaining: u64,
+    #[serde(default)]
     snapshot_id: String,
     #[serde(default)]
     files_new: u64,
@@ -186,6 +190,8 @@ pub fn parse_backup_line(line: &str) -> Option<BackupEvent> {
             total_files: r.total_files,
             bytes_done: r.bytes_done,
             total_bytes: r.total_bytes,
+            seconds_elapsed: r.seconds_elapsed,
+            seconds_remaining: r.seconds_remaining,
         }),
         "summary" => Some(BackupEvent::Summary {
             snapshot_id: r.snapshot_id,
@@ -346,6 +352,10 @@ pub fn with_retry_lock(mut args: Vec<String>, version: Option<(u32, u32)>) -> Ve
     args
 }
 
+/// Unter Windows unterscheidet das Dateisystem nicht zwischen Groß- und Kleinschreibung, restic beim Ausschließen
+/// aber schon: `AppData` träfe `appdata` sonst nicht. Daher dort `--iexclude`.
+pub const EXCLUDE_FLAG: &str = if cfg!(windows) { "--iexclude" } else { "--exclude" };
+
 pub fn backup_args(o: &BackupOptions) -> Vec<String> {
     let mut a = vec!["backup".to_string(), "--json".into()];
     if o.read_concurrency > 0 {
@@ -355,7 +365,7 @@ pub fn backup_args(o: &BackupOptions) -> Vec<String> {
         a.extend(["--host".into(), o.host.into()]);
     }
     for e in o.excludes {
-        a.extend(["--exclude".into(), e.clone()]);
+        a.extend([EXCLUDE_FLAG.into(), e.clone()]);
     }
     if o.exclude_caches {
         a.push("--exclude-caches".into());
@@ -415,6 +425,43 @@ pub fn forget_args(keep: Retention, host: &str, prune: bool) -> Vec<String> {
         }
     }
     a
+}
+
+/// Laufendes `restic mount` (nur Linux, FUSE): Die Snapshots erscheinen als Ordner und lassen sich im Dateimanager
+/// durchsuchen. Beim Fallenlassen wird restic beendet und der Ordner ausgehängt.
+#[cfg(target_os = "linux")]
+pub struct BrowseMount {
+    child: std::process::Child,
+    pub path: std::path::PathBuf,
+}
+
+/// Hängt einen FUSE-Ordner aus (auch einen toten nach einem Absturz); Fehler sind egal, wenn nichts eingehängt ist.
+#[cfg(target_os = "linux")]
+fn fuse_unmount(mp: &std::path::Path) {
+    for prog in ["fusermount3", "fusermount"] {
+        if Command::new(prog).arg("-u").arg("-z").arg(mp).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok() {
+            return;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for BrowseMount {
+    fn drop(&mut self) {
+        // SIGINT: restic hängt selbst aus; reagiert es nicht, hart beenden und von außen aushängen
+        let _ = Command::new("kill").args(["-INT", &self.child.id().to_string()]).status();
+        for _ in 0..25 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        fuse_unmount(&self.path);
+    }
 }
 
 /// Ergebnis eines gestreamten restic-Aufrufs (`Restic::run_streaming`).
@@ -548,6 +595,71 @@ impl Restic {
             bail!("restic restore fehlgeschlagen: {}", if errors.is_empty() { s.stderr.trim().to_string() } else { errors.join("; ") });
         }
         Ok(())
+    }
+
+    /// Zufällige Dateien eines Snapshots (`restic ls` über den ganzen Baum, gestreamt; siehe `Sampler`).
+    pub fn sample_files(&self, snapshot: &str, sampler: &mut crate::restore::Sampler, cancel: &AtomicBool) -> Result<()> {
+        let s = self.run_streaming(&["ls".into(), "--json".into(), NO_LOCK.into(), snapshot.into()], cancel, |line| {
+            if let Ok(n) = serde_json::from_str::<Node>(line) {
+                sampler.offer(n);
+            }
+        })?;
+        if s.cancelled {
+            bail!("Abgebrochen");
+        }
+        if !s.status.success() {
+            return Err(failed(s.status, format!("restic ls fehlgeschlagen: {}", s.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    /// Stellt einzelne Pfade eines Snapshots mit `--verify` in `target` wieder her (Probe-Wiederherstellung).
+    pub fn restore_sample(&self, snapshot: &str, target: &str, paths: &[String], cancel: &AtomicBool) -> Result<()> {
+        self.run_cancellable(&crate::restore::sample_restore_args(snapshot, target, paths), cancel).map(|_| ())
+    }
+
+    /// Startet `restic mount` nach `mp` und wartet, bis die Ordner erscheinen (höchstens 60 s). Ohne Sperre
+    /// (`--no-lock`), damit ein offenes Fenster kein Aufräumen eines Zeitplan-Laufs blockiert.
+    #[cfg(target_os = "linux")]
+    pub fn mount_browse(&self, mp: &std::path::Path) -> Result<BrowseMount> {
+        fuse_unmount(mp);
+        std::fs::create_dir_all(mp)?;
+        let mut child = self
+            .cmd(&["mount".into(), NO_LOCK.into(), mp.to_string_lossy().into_owned()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("'{}' konnte nicht gestartet werden", self.bin))?;
+        // stderr laufend leeren (sonst blockiert restic bei voller Pipe); die ersten Zeilen erklären einen Fehlstart
+        let stderr = child.stderr.take().unwrap();
+        let err_text = std::sync::Arc::new(Mutex::new(String::new()));
+        let sink = err_text.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut s = sink.lock().unwrap_or_else(|e| e.into_inner());
+                if s.len() < 4000 {
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+            }
+        });
+        let mount = BrowseMount { child, path: mp.to_path_buf() };
+        let mut mount = Some(mount);
+        for _ in 0..300 {
+            let m = mount.as_mut().unwrap();
+            if let Some(status) = m.child.try_wait()? {
+                drop(mount);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let text = err_text.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
+                let hint = if text.contains("fuse") || text.contains("fusermount") { " – ist FUSE installiert (Paket fuse3)?" } else { "" };
+                bail!("restic mount wurde beendet ({status}): {text}{hint}");
+            }
+            if mp.join("ids").is_dir() {
+                return Ok(mount.take().unwrap());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        bail!("restic mount hat die Snapshots nicht innerhalb von 60 s bereitgestellt");
     }
 
     /// Abbrechbar: Ein Prune liest und schreibt über SMB unter Umständen lange.
@@ -814,6 +926,28 @@ kein json
         result.unwrap();
     }
 
+    /// Braucht FUSE: `cargo test live_mount_browse -- --ignored`
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "braucht FUSE"]
+    fn live_mount_browse() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("daten");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "hallo").unwrap();
+        let r = Restic { bin: "restic".into(), repo: d.path().join("repo").to_string_lossy().into(), password: "pw".into() };
+        r.init().unwrap();
+        let sources = [src.to_string_lossy().into_owned()];
+        r.backup(&BackupOptions { sources: &sources, host: "testhost", ..Default::default() }, &AtomicBool::new(false), |_| {}).unwrap();
+        let snap = r.snapshots().unwrap().remove(0);
+        let mp = d.path().join("browse");
+        let m = r.mount_browse(&mp).unwrap();
+        let file = m.path.join("ids").join(&snap.short_id).join(src.strip_prefix("/").unwrap()).join("a.txt");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hallo");
+        drop(m);
+        assert!(!mp.join("ids").exists());
+    }
+
     #[test]
     fn unlock_on_clean_repo() {
         if Command::new("restic").arg("version").output().is_err() {
@@ -849,7 +983,7 @@ kein json
         assert_eq!(
             a,
             [
-                "backup", "--json", "--read-concurrency", "4", "--host", "pc", "--exclude", "*.tmp", "--exclude-caches", "--exclude-if-present", ".nobackup",
+                "backup", "--json", "--read-concurrency", "4", "--host", "pc", EXCLUDE_FLAG, "*.tmp", "--exclude-caches", "--exclude-if-present", ".nobackup",
                 "--exclude-larger-than", "500M", "--no-scan", "--pack-size", "64", "-o", "local.connections=8", "/data"
             ]
         );

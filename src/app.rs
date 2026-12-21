@@ -47,6 +47,11 @@ enum Msg {
     SchedDone(String),
     /// Fortschritt der Wiederherstellung (0.0 bis 1.0)
     RestoreProgress(f32),
+    /// Gespeichertes Repo-Passwort zum Anzeigen (`None`: keins gespeichert)
+    RepoSecret(Result<Option<String>, String>),
+    /// `restic mount` läuft (Linux); danach den Ordner dieses Snapshots öffnen (kurze ID)
+    #[cfg(target_os = "linux")]
+    Browse(Result<crate::restic::BrowseMount, String>, String),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -76,6 +81,8 @@ struct SettingsForm {
     new_exclude: String,
     new_marker: String,
     repo_msg: String,
+    /// Angezeigtes Repo-Passwort (nur auf Wunsch, verschwindet beim Wechsel des Tabs)
+    shown_repo_pw: Option<String>,
 }
 
 /// Ansicht unter der Snapshot-Liste.
@@ -195,6 +202,8 @@ pub struct App {
     progress: f32,
     /// Text statt Balken, wenn die Gesamtmenge unbekannt ist (`--no-scan`)
     progress_text: String,
+    /// restic hat vorab gezählt: Prozentbalken statt nur Text
+    progress_scanned: bool,
     log: Vec<String>,
     /// Protokoll des letzten Laufs (einmal geladen statt bei jedem Frame von der Platte)
     last_run: Option<String>,
@@ -211,6 +220,9 @@ pub struct App {
     pending_overview: bool,
     tray: Option<crate::tray::Tray>,
     quitting: bool,
+    /// Laufendes `restic mount` für „Im Dateimanager öffnen“ (Linux)
+    #[cfg(target_os = "linux")]
+    browse: Option<crate::restic::BrowseMount>,
     /// Die laufende Aufgabe lässt sich abbrechen (Wiederherstellung, Prüfung, Suche)
     cancellable: bool,
     /// Fortschritt der laufenden Aufgabe, falls bekannt
@@ -250,6 +262,7 @@ impl App {
             external_cancel: false,
             progress: 0.0,
             progress_text: String::new(),
+            progress_scanned: false,
             log: vec![],
             last_run: crate::config::read_last_run(),
             history: crate::config::read_history(8),
@@ -262,6 +275,8 @@ impl App {
             pending_overview: false,
             tray: crate::tray::start(ctx.clone()),
             quitting: false,
+            #[cfg(target_os = "linux")]
+            browse: None,
             cancellable: false,
             task_progress: None,
             pending_sched_status: false,
@@ -464,9 +479,10 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Log(s) => self.log.push(s),
-                Msg::Event(BackupEvent::Progress { percent, files_done, total_files, bytes_done, .. }) => {
+                Msg::Event(BackupEvent::Progress { percent, files_done, total_files, bytes_done, total_bytes, seconds_elapsed, seconds_remaining }) => {
                     self.progress = percent as f32;
-                    self.progress_text = if total_files == 0 { format!("{files_done} Dateien, {} verarbeitet", ui::human_bytes(bytes_done)) } else { String::new() };
+                    self.progress_scanned = total_files > 0;
+                    self.progress_text = ui::progress_line(files_done, total_files, bytes_done, total_bytes, seconds_elapsed, seconds_remaining);
                 }
                 Msg::Event(BackupEvent::FileError(_)) => {}
                 Msg::Event(BackupEvent::Summary { snapshot_id, files_new, data_added }) => {
@@ -539,6 +555,23 @@ impl App {
                     self.busy = false;
                     self.form.repo_msg = r.unwrap_or_else(|e| format!("FEHLER: {e}"));
                 }
+                #[cfg(target_os = "linux")]
+                Msg::Browse(r, short_id) => {
+                    self.busy = false;
+                    match r {
+                        Ok(m) => {
+                            self.status.clear();
+                            update::open_url(&m.path.join("ids").join(short_id).to_string_lossy());
+                            self.browse = Some(m);
+                        }
+                        Err(e) => self.status = self.error_text(e),
+                    }
+                }
+                Msg::RepoSecret(r) => match r {
+                    Ok(Some(pw)) => self.form.shown_repo_pw = Some(pw),
+                    Ok(None) => self.form.repo_msg = "Warnung: Es ist noch kein Repo-Passwort gespeichert.".into(),
+                    Err(e) => self.form.repo_msg = format!("FEHLER: Schlüsselbund nicht lesbar: {e}"),
+                },
                 Msg::Diff(r) => {
                     self.busy = false;
                     match r {
@@ -640,10 +673,21 @@ impl App {
         }
     }
 
+    /// Liest das gespeicherte Repo-Passwort im Hintergrund (der Schlüsselbund kann beim ersten Zugriff nachfragen).
+    fn show_repo_password(&self, ctx: &egui::Context) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = crate::secrets::get(crate::secrets::Secret::Repo).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::RepoSecret(r));
+            ctx.request_repaint();
+        });
+    }
+
     fn goto(&mut self, ctx: &egui::Context, tab: Tab) {
         self.tab = tab;
         self.status.clear();
         self.form.repo_msg.clear();
+        self.form.shown_repo_pw = None;
         if tab == Tab::Snapshots && !self.snap.loaded && !self.busy && self.cfg.is_ready() {
             self.load_snapshots(ctx);
         }
@@ -685,6 +729,7 @@ impl App {
 
     fn start_backup(&mut self, ctx: &egui::Context) {
         self.progress = 0.0;
+        self.progress_scanned = false;
         self.progress_text.clear();
         self.log.clear();
         if let Err(e) = self.cfg.validate() {
@@ -780,6 +825,9 @@ fn nav_item(ui: &mut egui::Ui, name: &str, selected: bool, marked: bool) -> egui
 
 impl Drop for App {
     fn drop(&mut self) {
+        // Ordneransicht zuerst schließen: Sie liest aus dem Repository auf der Freigabe
+        #[cfg(target_os = "linux")]
+        drop(self.browse.take());
         // Laufenden Job abbrechen und kurz auf sein Ende warten, bevor die Freigabe getrennt wird
         if self.busy {
             self.cancel.store(true, Ordering::Relaxed);

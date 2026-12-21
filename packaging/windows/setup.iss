@@ -33,6 +33,8 @@ Name: "desktopicon"; Description: "Desktop-Verknüpfung erstellen"; Flags: unche
 [Files]
 Source: "..\..\target\release\restic-backup-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "restic.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; MIT verlangt, den Lizenztext mitzuliefern
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\restic Backup"; Filename: "{app}\restic-backup-app.exe"

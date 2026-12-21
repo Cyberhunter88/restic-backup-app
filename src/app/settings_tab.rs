@@ -30,6 +30,44 @@ fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
 }
 
 impl App {
+    /// Notfall-Zugang: Ohne das Repo-Passwort ist das Backup wertlos, und es liegt nur im Schlüsselbund dieses
+    /// Rechners. Anzeigen und Kopieren, dazu ein Hinweis, bis der Nutzer bestätigt, dass er es aufbewahrt.
+    fn repo_password_backup(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let body = |app: &mut App, ui: &mut egui::Ui| {
+            ui.label("Ohne das Repo-Passwort lässt sich das Backup nicht wiederherstellen, auch nicht von einem anderen Rechner. Es liegt nur im Schlüsselbund dieses Rechners: Bewahre es zusätzlich im Passwort-Manager oder auf Papier auf.");
+            ui.horizontal_wrapped(|ui| {
+                match app.form.shown_repo_pw.clone() {
+                    None => {
+                        if ui.button("Repo-Passwort anzeigen").clicked() {
+                            app.show_repo_password(&ctx);
+                        }
+                    }
+                    Some(pw) => {
+                        ui.add(egui::TextEdit::singleline(&mut pw.as_str()).font(egui::TextStyle::Monospace).desired_width(260.0));
+                        if ui.button("Kopieren").clicked() {
+                            ctx.copy_text(pw);
+                        }
+                        if ui.button("Verbergen").clicked() {
+                            app.form.shown_repo_pw = None;
+                        }
+                    }
+                }
+                let mut noted = app.cfg.repo_pw_noted;
+                if ui.checkbox(&mut noted, "Ich habe das Passwort sicher aufbewahrt").changed() {
+                    app.set_option(|c| c.repo_pw_noted = noted);
+                }
+            });
+        };
+        ui.add_space(4.0);
+        if self.cfg.repo_pw_noted {
+            egui::CollapsingHeader::new("Notfall: Repo-Passwort").id_salt("repo_pw_backup").show(ui, |ui| body(self, ui));
+        } else {
+            ui::notice(ui, Tone::Warn, |ui| body(self, ui));
+        }
+        ui.add_space(4.0);
+    }
+
     pub(super) fn settings_tab(&mut self, ui: &mut egui::Ui) {
         // Speichern-Leiste bleibt unten sichtbar, der Rest scrollt
         egui::Panel::bottom("save_bar").frame(Frame::new().fill(pal(ui).bg).inner_margin(Margin::symmetric(0, 8))).show(ui, |ui| {
@@ -90,6 +128,7 @@ impl App {
                     field(ui, "Unterordner", &mut self.cfg.subpath, "Ordner des restic-Repos in der Freigabe");
                     secret_field(ui, "Repo-Passwort", &mut self.form.repo_pw);
                 });
+                self.repo_password_backup(ui);
                 ui.checkbox(&mut self.cfg.allow_init, "Neues Repo anlegen, falls keins existiert");
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.busy, egui::Button::new("Repo prüfen")).clicked() {
@@ -106,6 +145,18 @@ impl App {
 
             ui::section(ui, "Ausschlüsse", |ui| {
                 ui::hint(ui, "Muster wie *.tmp oder **/node_modules, eines pro Zeile.");
+                let outdated = crate::config::outdated_excludes(&self.cfg.excludes);
+                if !outdated.is_empty() {
+                    ui::notice(ui, Tone::Warn, |ui| {
+                        ui.label(format!(
+                            "Diese Muster aus früheren „Übliche Ausschlüsse“ schließen auch eigene Daten aus: {}. „target“ trifft jeden Ordner dieses Namens, „.gradle“ auch gradle.properties, „Packages“ auch Daten von Store-Apps (z. B. Kurznotizen).",
+                            outdated.join(", ")
+                        ));
+                        if ui.button("Durch genauere Muster ersetzen").clicked() {
+                            crate::config::replace_outdated_excludes(&mut self.cfg.excludes);
+                        }
+                    });
+                }
                 removable_list(ui, &mut self.cfg.excludes);
                 ui.add(egui::TextEdit::multiline(&mut self.form.new_exclude).hint_text("Muster hier einfügen (ein Muster pro Zeile)").desired_rows(3).desired_width(f32::INFINITY));
                 ui.horizontal(|ui| {

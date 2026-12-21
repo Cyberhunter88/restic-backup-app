@@ -2,15 +2,27 @@
 
 ## [Unveröffentlicht]
 
+## [0.5.0]
+
 ### Neu
 - Aufbewahrung: Neue Regel „Jährlich“ (`--keep-yearly`), damit auch ältere Stände über Jahre erhalten bleiben. Standard 0 (aus), bestehende Einstellungen ändern sich nicht.
+- Einstellungen → Repository: Das Repo-Passwort lässt sich anzeigen und kopieren. Ein Hinweis erinnert daran, es außerhalb des Rechners aufzubewahren (ohne es ist das Backup nicht wiederherstellbar), bis „Ich habe das Passwort sicher aufbewahrt“ bestätigt ist.
+- Snapshots → Wartung → „Probe-Wiederherstellung“: holt bis zu 10 zufällige Dateien (je höchstens 8 MiB) des neuesten Snapshots in einen Prüfordner zurück, lässt restic sie prüfen (`--verify`) und löscht sie wieder. Zeitplan-Läufe machen das zusammen mit der regelmäßigen Repository-Prüfung; ein Fehlschlag ist dort eine Warnung.
+- Linux: „Im Dateimanager öffnen“ zeigt die Snapshots per `restic mount` als Ordner (braucht FUSE). Die Ansicht bleibt offen, bis „Ordneransicht schließen“ gewählt oder die App beendet wird.
+- Backup: Der Fortschritt zeigt das Tempo (MB/s) und, wenn restic vorab zählt, die geschätzte Restzeit.
+- Einstellungen → Ausschlüsse: Ein Hinweis zeigt zu breite Muster aus früheren „Übliche Ausschlüsse“ an und ersetzt sie auf Wunsch durch genauere.
 
 ### Geändert
 - Snapshots anzeigen, durchsuchen, vergleichen und die Repository-Größe ermitteln legen keine Sperre mehr im Repository an (`--no-lock`). Das ist über SMB schneller und funktioniert auch, während ein anderer Rechner aufräumt.
 - Repository: `.gitattributes` legt LF als Zeilenende fest, auch beim Auschecken unter Windows.
+- „Übliche Ausschlüsse“ sind genauer: kein pauschales `**/target` mehr (Rust-Build-Ordner erkennt schon CACHEDIR.TAG, eigene Ordner dieses Namens fielen sonst aus dem Backup), von `.gradle` nur noch die Caches (`gradle.properties` bleibt gesichert) und von `AppData/Local/Packages` nur Cache und Temp der Store-Apps statt ihrer Daten.
+- Windows: Ausschlüsse beachten keine Groß-/Kleinschreibung mehr (`--iexclude`), wie das Dateisystem selbst.
+- Arch-Paket und Windows-Setup liefern den Lizenztext mit.
+- CI: Unter Windows wird der Zeitplan-Task wirklich in der Aufgabenplanung registriert und geprüft, unter Linux prüft `systemd-analyze verify` die erzeugten Units.
 
 ### Behoben
 - Unter Windows konnte ein Dateifehler („another process has locked a portion of the file“) als gesperrtes Repository gemeldet werden; die App verwies dann fälschlich auf „Sperren entfernen“.
+- Linux: Lag die Programmdatei in einem Pfad mit `$`, startete der Zeitplan nie (systemd ersetzt im Programmpfad keine Variablen, `$$` blieb wörtlich stehen).
 
 ## [0.4.4]
 

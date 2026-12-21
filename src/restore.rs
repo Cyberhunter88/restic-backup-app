@@ -81,6 +81,68 @@ pub fn parse_restore_progress(line: &str) -> Option<f64> {
     (r.message_type == "status").then_some(r.percent_done)
 }
 
+/// Zufällige Auswahl von höchstens `k` Dateien aus einem Strom unbekannter Länge (Reservoir-Stichprobe): Jede
+/// passende Datei hat dieselbe Chance, und es liegen nie mehr als `k` Einträge im Speicher. Für die
+/// Probe-Wiederherstellung, damit auch Snapshots mit Millionen Dateien nicht ganz eingelesen werden.
+pub struct Sampler {
+    k: usize,
+    max_size: u64,
+    seen: u64,
+    state: u64,
+    pub picked: Vec<crate::restic::Node>,
+}
+
+impl Sampler {
+    pub fn new(k: usize, max_size: u64, seed: u64) -> Self {
+        Self { k, max_size, seen: 0, state: seed | 1, picked: Vec::with_capacity(k) }
+    }
+
+    /// Zufallszahl (xorshift64); für eine Stichprobe reicht das, ein eigenes Paket wäre zu viel.
+    fn next(&mut self) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state
+    }
+
+    /// Nur normale Dateien mit Inhalt bis `max_size`. Pfade mit Platzhalter-Zeichen fallen weg: restic liest
+    /// `--include` als Muster, `[`, `*`, `?` und `\` würden dann etwas anderes treffen.
+    fn eligible(&self, n: &crate::restic::Node) -> bool {
+        n.kind == "file" && n.size > 0 && n.size <= self.max_size && !n.path.contains(['*', '?', '[', '\\'])
+    }
+
+    pub fn offer(&mut self, n: crate::restic::Node) {
+        if !self.eligible(&n) {
+            return;
+        }
+        self.seen += 1;
+        if self.picked.len() < self.k {
+            self.picked.push(n);
+        } else {
+            let j = self.next() % self.seen;
+            if (j as usize) < self.k {
+                self.picked[j as usize] = n;
+            }
+        }
+    }
+}
+
+/// Argumente der Probe-Wiederherstellung: die Stichprobe in einen Prüfordner, mit `--verify` (restic liest die
+/// geschriebenen Dateien zurück und vergleicht sie mit dem Snapshot).
+pub fn sample_restore_args(snapshot: &str, target: &str, paths: &[String]) -> Vec<String> {
+    let mut a = vec!["restore".to_string(), snapshot.into(), "--target".into(), target.into(), "--verify".into()];
+    for p in paths {
+        a.extend(["--include".into(), p.clone()]);
+    }
+    a
+}
+
+/// Wo eine wiederhergestellte Datei im Zielordner liegt: restic legt den Snapshot-Pfad darunter an
+/// (`/home/x/a.txt` → `<ziel>/home/x/a.txt`, unter Windows `/C/Users/a.txt` → `<ziel>\C\Users\a.txt`).
+pub fn restored_path(target: &std::path::Path, snapshot_path: &str) -> std::path::PathBuf {
+    snapshot_path.split('/').filter(|p| !p.is_empty()).fold(target.to_path_buf(), |acc, part| acc.join(part))
+}
+
 /// Ein einzelner restic-Aufruf einer Wiederherstellung.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreJob {
@@ -142,6 +204,52 @@ mod tests {
         // Standard „überschreiben“ braucht keinen Schalter
         let plain = RestoreOptions { snapshot: "abc", target: "/ziel", ..Default::default() };
         assert_eq!(restore_args(&plain, Some((0, 18))), ["restore", "abc", "--target", "/ziel", "--json"]);
+    }
+
+    fn node(path: &str, kind: &str, size: u64) -> crate::restic::Node {
+        crate::restic::Node { name: path.rsplit('/').next().unwrap().into(), path: path.into(), kind: kind.into(), size }
+    }
+
+    #[test]
+    fn sampler_picks_only_suitable_files() {
+        let mut s = Sampler::new(3, 100, 42);
+        s.offer(node("/d", "dir", 0));
+        s.offer(node("/leer", "file", 0));
+        s.offer(node("/gross", "file", 101));
+        s.offer(node("/a[1].txt", "file", 5));
+        s.offer(node("/a", "file", 5));
+        s.offer(node("/b", "file", 100));
+        assert_eq!(s.picked.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), ["/a", "/b"]);
+        for i in 0..1000 {
+            s.offer(node(&format!("/f{i}"), "file", 1));
+        }
+        assert_eq!(s.picked.len(), 3);
+        // Nicht einfach die ersten: Bei 1002 Kandidaten bleiben die ersten drei praktisch nie alle stehen
+        assert!(s.picked.iter().any(|n| n.path.starts_with("/f")));
+    }
+
+    #[test]
+    fn sampler_is_roughly_uniform() {
+        // Jede von 10 Dateien sollte bei k = 1 etwa jedes zehnte Mal gezogen werden
+        let mut hits = [0u32; 10];
+        for seed in 1..=2000u64 {
+            let mut s = Sampler::new(1, 10, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            for i in 0..10 {
+                s.offer(node(&format!("/{i}"), "file", 1));
+            }
+            hits[s.picked[0].path[1..].parse::<usize>().unwrap()] += 1;
+        }
+        assert!(hits.iter().all(|h| (120..=280).contains(h)), "{hits:?}");
+    }
+
+    #[test]
+    fn sample_restore_args_and_paths() {
+        assert_eq!(
+            sample_restore_args("abc", "/t", &["/a".into(), "/b c".into()]),
+            ["restore", "abc", "--target", "/t", "--verify", "--include", "/a", "--include", "/b c"]
+        );
+        let t = std::path::Path::new("ziel");
+        assert_eq!(restored_path(t, "/C/Users/a.txt"), t.join("C").join("Users").join("a.txt"));
     }
 
     #[test]

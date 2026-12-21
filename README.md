@@ -8,12 +8,14 @@ Desktop-App für [restic](https://restic.net)-Backups auf ein NAS (SMB-Freigabe)
 - Ausschlüsse: Muster, `CACHEDIR.TAG`, Markerdateien (`.nobackup`), Größenlimit
 - Zeitplan mit mehreren Uhrzeiten pro Tag und Wochentagen (Windows: Aufgabenplanung, Linux: systemd-User-Timer), Verlauf der letzten Läufe
 - Snapshots durchsuchen, Dateien oder ganze Snapshots wiederherstellen: in einen Zielordner oder am Originalort, mit Fortschritt, Abbrechen und Wahl, was mit vorhandenen Dateien geschieht (Originalort und diese Wahl brauchen restic ab 0.17)
+- Snapshots unter Linux als Ordner im Dateimanager öffnen (`restic mount`, braucht FUSE)
+- Probe-Wiederherstellung: zufällige Dateien zurückholen und prüfen, von Hand oder automatisch mit der regelmäßigen Repository-Prüfung
 - Warnung, wenn der freie Platz auf dem NAS unter eine einstellbare Schwelle fällt
 - Aufbewahrungsregeln (täglich/wöchentlich/monatlich/jährlich) mit automatischem `forget --prune`
 - Autostart beim Anmelden (optional); verpasste Zeitplan-Läufe werden nachgeholt, auch nach mehreren Tagen Pause
 - Laptop-tauglicher Zeitplan: sichert nur, wenn ein Backup fällig ist (kein Doppel-Backup nach dem Aufwachen), überspringt still, wenn das NAS unterwegs nicht erreichbar ist, optional nur am Netzteil; Pause-Funktion und Meldung „überfällig“ nach einstellbar vielen Tagen
 - Update-Suche (GitHub-Releases) im Info-Tab
-- Passwörter liegen im System-Schlüsselbund, nicht in der Konfigurationsdatei
+- Passwörter liegen im System-Schlüsselbund, nicht in der Konfigurationsdatei. Das Repo-Passwort lässt sich unter Einstellungen → Repository anzeigen und kopieren: Bewahre es zusätzlich außerhalb des Rechners auf, ohne es ist das Backup nicht wiederherstellbar
 
 ## Installation
 Die aktuellen Pakete stehen unter [Releases](../../releases/latest).

@@ -61,6 +61,8 @@ pub struct Config {
     pub warn_free_gb: u32,
     /// Auch nach einem erfolgreichen Lauf eine Desktop-Meldung senden (sonst nur bei Warnung/Fehler)
     pub notify_success: bool,
+    /// Der Nutzer hat bestätigt, dass er das Repo-Passwort außerhalb dieses Rechners aufbewahrt
+    pub repo_pw_noted: bool,
     /// Beim Start der App (höchstens einmal täglich) nach einer neuen Version suchen
     pub check_updates: bool,
     /// Helles oder dunkles Fenster (Standard: wie das System)
@@ -103,6 +105,7 @@ impl Default for Config {
             warn_after_days: 3,
             warn_free_gb: 20,
             notify_success: false,
+            repo_pw_noted: false,
             check_updates: true,
             theme: ThemeChoice::System,
             schedule_time: String::new(),
@@ -115,7 +118,11 @@ impl Default for Config {
 /// Übliche Ausschlüsse für alle Systeme: Build-Artefakte, Caches, temporäre Dateien.
 const COMMON_ALL: &[&str] = &[
     // Allgemein: Build-Artefakte, Caches, temporäre Dateien
-    "**/node_modules", "**/target", "**/__pycache__", "**/.pytest_cache", "**/.venv", "**/.gradle",
+    // Kein pauschales `**/target`: Rust-Build-Ordner tragen CACHEDIR.TAG (siehe „Ordner mit CACHEDIR.TAG
+    // ausschließen“), ein eigener Ordner namens „target“ mit Nutzdaten fiele sonst still aus dem Backup.
+    // Von `.gradle` nur die Caches: `~/.gradle/gradle.properties` enthält oft Zugangsdaten und Signier-Einstellungen.
+    "**/node_modules", "**/__pycache__", "**/.pytest_cache", "**/.venv", "**/.gradle/caches", "**/.gradle/wrapper/dists",
+    "**/.gradle/daemon", "**/.gradle/native",
     "**/.cache", "*.tmp", "*.temp", "*.part", "*.crdownload", "*.swp", "~$*", "*.dmp", "**/.DS_Store",
     "**/.mypy_cache", "**/.ruff_cache", "**/.tox", "**/.next", "**/.terraform", "**/.nuget/packages", "**/.m2/repository",
     "**/.rustup/toolchains", "**/.android/cache", "**/.ccache",
@@ -132,11 +139,15 @@ const COMMON_WINDOWS: &[&str] = &[
     // Windows: System- und Papierkorbdateien
     "**/$RECYCLE.BIN", "**/System Volume Information", "**/pagefile.sys", "**/swapfile.sys", "**/hiberfil.sys",
     "**/Thumbs.db", "**/desktop.ini", "**/NTUSER.DAT*", "**/UsrClass.dat*",
-    // restic unterscheidet Groß- und Kleinschreibung: die Registry-Dateien heißen auf der Platte klein (ntuser.dat.LOG1)
+    // Die Registry-Dateien heißen auf der Platte oft klein (ntuser.dat.LOG1). Unter Windows übergibt die App die
+    // Ausschlüsse als `--iexclude` (ohne Groß-/Kleinschreibung); die Kleinschreibung bleibt für ältere Einstellungen
     "**/ntuser.dat*", "**/ntuser.ini", "**/usrclass.dat*",
     // Windows: AppData (Temp, Caches, Store-Apps, Browser-Caches)
     "**/AppData/Local/Temp", "**/AppData/Local/Microsoft/Windows/INetCache", "**/AppData/Local/Microsoft/Windows/Explorer",
-    "**/AppData/Local/Microsoft/WindowsApps", "**/AppData/Local/Packages", "**/AppData/Local/CrashDumps",
+    "**/AppData/Local/Microsoft/WindowsApps", "**/AppData/Local/CrashDumps",
+    // Store-Apps: nur Caches und Temp. Der ganze Ordner `Packages` enthält auch Nutzdaten (z. B. Kurznotizen,
+    // Spielstände von Minecraft, Einstellungen von WhatsApp)
+    "**/AppData/Local/Packages/*/AC", "**/AppData/Local/Packages/*/TempState",
     "**/AppData/Local/D3DSCache", "**/AppData/Local/pip/cache", "**/AppData/Local/npm-cache",
     "**/AppData/Local/Google/Chrome/User Data/*/Cache", "**/AppData/Local/Microsoft/Edge/User Data/*/Cache",
     "**/AppData/Roaming/Code/Cache*", "**/AppData/Roaming/Code/CachedData", "**/AppData/Roaming/Code/CachedExtensionVSIXs",
@@ -167,6 +178,36 @@ const COMMON_LINUX: &[&str] = &[
 pub fn common_excludes() -> Vec<&'static str> {
     let system = if cfg!(windows) { COMMON_WINDOWS } else { COMMON_LINUX };
     COMMON_ALL.iter().chain(system).copied().collect()
+}
+
+/// Zu breite Muster früherer „Übliche Ausschlüsse“ und ihre genaueren Nachfolger. Sie schlossen auch Nutzdaten aus
+/// (eigene Ordner namens „target“, `~/.gradle/gradle.properties`, Daten von Store-Apps).
+const OUTDATED_EXCLUDES: &[(&str, &[&str])] = &[
+    ("**/target", &[]),
+    ("**/.gradle", &["**/.gradle/caches", "**/.gradle/wrapper/dists", "**/.gradle/daemon", "**/.gradle/native"]),
+    ("**/AppData/Local/Packages", &["**/AppData/Local/Packages/*/AC", "**/AppData/Local/Packages/*/TempState"]),
+];
+
+/// Welche der zu breiten alten Muster stehen in der Liste?
+pub fn outdated_excludes(list: &[String]) -> Vec<&'static str> {
+    OUTDATED_EXCLUDES.iter().map(|(old, _)| *old).filter(|old| list.iter().any(|e| e == old)).collect()
+}
+
+/// Ersetzt die zu breiten alten Muster durch ihre Nachfolger (an derselben Stelle, ohne Doppelte).
+pub fn replace_outdated_excludes(list: &mut Vec<String>) {
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for e in list.drain(..) {
+        let new: Vec<String> = match OUTDATED_EXCLUDES.iter().find(|(old, _)| *old == e) {
+            Some((_, repl)) => repl.iter().map(|r| (*r).to_string()).collect(),
+            None => vec![e],
+        };
+        for n in new {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    *list = out;
 }
 
 /// Name des Systems für die Beschriftung des Buttons.
@@ -830,6 +871,21 @@ mod tests {
         }
         let (w, l): (std::collections::HashSet<_>, std::collections::HashSet<_>) = (COMMON_WINDOWS.iter().collect(), COMMON_LINUX.iter().collect());
         assert!(w.is_disjoint(&l));
+    }
+
+    #[test]
+    fn outdated_excludes_are_replaced_in_place() {
+        let mut l: Vec<String> = ["*.tmp", "**/target", "**/.gradle", "**/.gradle/daemon", "**/AppData/Local/Packages", "x"].map(String::from).to_vec();
+        assert_eq!(outdated_excludes(&l), ["**/target", "**/.gradle", "**/AppData/Local/Packages"]);
+        replace_outdated_excludes(&mut l);
+        assert_eq!(
+            l,
+            ["*.tmp", "**/.gradle/caches", "**/.gradle/wrapper/dists", "**/.gradle/daemon", "**/.gradle/native", "**/AppData/Local/Packages/*/AC", "**/AppData/Local/Packages/*/TempState", "x"]
+        );
+        assert!(outdated_excludes(&l).is_empty());
+        // Die heutigen Vorgaben enthalten keins der alten Muster
+        let common: Vec<String> = common_excludes().iter().map(|s| s.to_string()).collect();
+        assert!(outdated_excludes(&common).is_empty());
     }
 
     #[test]
