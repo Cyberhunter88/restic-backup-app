@@ -2,6 +2,8 @@
 
 ## [Unveröffentlicht]
 
+## [0.5.0]
+
 ### Neu
 - Aufbewahrung: Neue Regel „Jährlich“ (`--keep-yearly`), damit auch ältere Stände über Jahre erhalten bleiben. Standard 0 (aus), bestehende Einstellungen ändern sich nicht.
 - Einstellungen → Repository: Das Repo-Passwort lässt sich anzeigen und kopieren. Ein Hinweis erinnert daran, es außerhalb des Rechners aufzubewahren (ohne es ist das Backup nicht wiederherstellbar), bis „Ich habe das Passwort sicher aufbewahrt“ bestätigt ist.
