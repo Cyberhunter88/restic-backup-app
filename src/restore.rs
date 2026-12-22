@@ -42,13 +42,28 @@ pub struct RestoreOptions<'a> {
     /// Snapshot-ID, bei Bedarf mit Unterordner (`<id>:/C`)
     pub snapshot: &'a str,
     pub target: &'a str,
-    /// Nur diesen Pfad wiederherstellen (bei `<id>:<Unterordner>` relativ zum Unterordner)
+    /// Nur diesen Pfad wiederherstellen, wörtlich und nicht als Muster (bei `<id>:<Unterordner>` relativ zum Unterordner)
     pub include: Option<&'a str>,
     pub overwrite: Overwrite,
     /// Wiederhergestellte Dateien anschließend prüfen (`--verify`)
     pub verify: bool,
     /// Ziel ist der Originalort: nur mit restic ab 0.17 (Unterordner-Syntax und `--overwrite`)
     pub in_place: bool,
+}
+
+/// Macht aus einem Pfad ein Muster, das genau ihn trifft: restic liest `--include` als Muster, und „Rechnung [2024].pdf“
+/// träfe sonst nichts (restic meldet dabei trotzdem Erfolg), „a*b“ auch andere Dateien. Zeichenklassen (`[[]`) statt
+/// Backslash, weil der unter Windows Pfadtrenner ist; ein Backslash im Namen kommt nur unter Linux vor.
+pub fn include_pattern(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '[' | '*' | '?' => out.extend(['[', c, ']']),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `--json` (Fortschritt) und `--overwrite` gibt es ab restic 0.17; ältere Versionen überschreiben immer.
@@ -64,7 +79,7 @@ pub fn restore_args(o: &RestoreOptions, version: Option<(u32, u32)>) -> Vec<Stri
         a.push("--verify".into());
     }
     if let Some(i) = o.include {
-        a.extend(["--include".into(), i.into()]);
+        a.extend(["--include".into(), include_pattern(i)]);
     }
     a
 }

@@ -32,7 +32,7 @@ pub fn open(cfg: &Config) -> Result<Restic> {
 
 /// Wie `open`, versucht es aber mehrfach (für Zeitplan-Läufe kurz nach dem Anmelden, wenn das
 /// Netzwerk oder das NAS noch nicht erreichbar ist).
-pub fn open_with_retry(cfg: &Config, attempts: u32, wait: std::time::Duration, mut log: impl FnMut(String)) -> Result<Restic> {
+pub fn open_with_retry(cfg: &Config, attempts: u32, wait: std::time::Duration, cancel: &AtomicBool, mut log: impl FnMut(String)) -> Result<Restic> {
     let mut last = None;
     for i in 1..=attempts {
         match open(cfg) {
@@ -40,7 +40,13 @@ pub fn open_with_retry(cfg: &Config, attempts: u32, wait: std::time::Duration, m
             Err(e) => {
                 if i < attempts {
                     log(format!("Warnung: NAS nicht erreichbar (Versuch {i}/{attempts}): {e:#} – neuer Versuch in {} s", wait.as_secs()));
-                    std::thread::sleep(wait);
+                    let until = std::time::Instant::now() + wait;
+                    while std::time::Instant::now() < until {
+                        if cancel.load(Ordering::Relaxed) {
+                            bail!("Backup abgebrochen");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
                 }
                 last = Some(e);
             }
@@ -272,7 +278,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
     let _lock = crate::config::RunLock::acquire()?.ok_or(AlreadyRunning)?;
     log("Verbinde mit NAS …".into());
     // Zeitplan-Lauf (headless): 2 Versuche à 30 s (die Erreichbarkeit wurde vorher geprüft), GUI-Lauf: sofort melden
-    let r = if keep_mounted { open(cfg)? } else { open_with_retry(cfg, 2, std::time::Duration::from_secs(30), &mut log)? };
+    let r = if keep_mounted { open(cfg)? } else { open_with_retry(cfg, 2, std::time::Duration::from_secs(30), cancel, &mut log)? };
     let host = backup_host(cfg);
     let result = (|| {
         // Schneller Zugriffstest: restic würde bei verweigertem Zugriff (falsche Anmeldung) minutenlang

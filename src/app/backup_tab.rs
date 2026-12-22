@@ -80,7 +80,11 @@ impl App {
                 ui::hint(ui, &run.text);
             }
             ui.horizontal(|ui| {
-                ui.add(ui::progress(run.percent, bar_width(ui)));
+                if run.detail.is_empty() {
+                    ui.add(ui::progress(run.percent, bar_width(ui)));
+                } else {
+                    ui.label(&run.detail);
+                }
                 if ui.add_enabled(!self.external_cancel, egui::Button::new("Abbrechen")).clicked() {
                     crate::config::request_cancel();
                     self.external_cancel = true;

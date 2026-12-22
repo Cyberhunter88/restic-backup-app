@@ -61,6 +61,7 @@ fn run_headless(scheduled: bool) -> anyhow::Result<()> {
     }
     // Zuletzt gemeldeter ganzer Prozentwert
     let last_percent = std::cell::Cell::new(-1i64);
+    let last_detail = std::cell::Cell::new(None);
     let status = std::cell::RefCell::new(config::RunStatus { started: Some(chrono::Local::now().naive_local()), ..Default::default() });
     let result = job::run_backup(
         &cfg,
@@ -68,17 +69,29 @@ fn run_headless(scheduled: bool) -> anyhow::Result<()> {
         &cancel,
         |m| {
             holding.store(true, Ordering::Relaxed);
+            // Neuer Schritt: Menge und Tempo gehörten zum vorigen
+            status.borrow_mut().detail.clear();
             status.borrow_mut().text.clone_from(&m);
             config::write_run_status(&status.borrow());
             lines.borrow_mut().push(m);
         },
         |e| match e {
+            // Ohne Vorabzählung (Standard) gibt es keinen Prozentwert: alle paar Sekunden Menge und Tempo als Text
+            restic::BackupEvent::Progress { files_done, total_files: 0, bytes_done, seconds_elapsed, .. } => {
+                if last_detail.get().is_none_or(|t: std::time::Instant| t.elapsed() >= std::time::Duration::from_secs(3)) {
+                    last_detail.set(Some(std::time::Instant::now()));
+                    let mut s = status.borrow_mut();
+                    s.detail = ui::progress_line(files_done, 0, bytes_done, 0, seconds_elapsed, 0);
+                    config::write_run_status(&s);
+                }
+            }
             // Nur bei ganzen Prozentschritten schreiben (restic meldet mehrmals pro Sekunde)
             restic::BackupEvent::Progress { percent, .. } => {
                 let whole = (percent * 100.0).floor() as i64;
                 if whole != last_percent.replace(whole) {
                     let mut s = status.borrow_mut();
                     s.percent = percent as f32;
+                    s.detail.clear();
                     config::write_run_status(&s);
                 }
             }

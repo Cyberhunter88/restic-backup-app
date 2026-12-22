@@ -166,17 +166,11 @@ impl App {
     /// Filter und Liste der Snapshots; ein Klick auf eine Zeile wählt den Snapshot.
     fn snapshot_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let now = chrono::Local::now();
-        let mut folders: Vec<String> = self.snap.snapshots.iter().flat_map(|s| s.paths.iter().cloned()).collect();
-        folders.sort();
-        folders.dedup();
-        if self.snap.folder.as_ref().is_some_and(|f| !folders.contains(f)) {
-            self.snap.folder = None;
-        }
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.snap.filter).hint_text("Datum, Rechner, Pfad").desired_width(170.0));
             egui::ComboBox::from_id_salt("snap_folder").selected_text(self.snap.folder.clone().unwrap_or_else(|| "Alle Ordner".into())).width(150.0).truncate().show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.snap.folder, None, "Alle Ordner");
-                for f in &folders {
+                for f in &self.snap.folders {
                     ui.selectable_value(&mut self.snap.folder, Some(f.clone()), f);
                 }
             });

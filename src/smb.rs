@@ -86,6 +86,25 @@ fn fstab_with_entry(current: &str, mount_point: &str, line: &str) -> Option<Stri
     Some(out)
 }
 
+/// Quelle (`//host/freigabe`) des Eintrags für `mount_point` in `/proc/mounts` oder fstab; beide maskieren gleich.
+/// Bei mehreren zählt der letzte, er liegt obenauf.
+#[cfg(unix)]
+fn source_of(table: &str, mount_point: &str) -> Option<String> {
+    table.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(|l| {
+        let mut f = l.split_whitespace();
+        let source = f.next()?;
+        (f.next() == Some(mount_point)).then(|| source.to_string())
+    }).next_back()
+}
+
+/// Bezeichnen beide Quellen (maskiert) dieselbe Freigabe? SMB unterscheidet keine Groß-/Kleinschreibung, und
+/// `\\host\freigabe` ist dasselbe wie `//host/freigabe`.
+#[cfg(unix)]
+fn same_share(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.replace("\\134", "/").trim_end_matches('/').to_lowercase();
+    norm(a) == norm(b)
+}
+
 /// Darf die App nach dem Benutzer-Passwort fragen (pkexec-Dialog)? Nur das Fenster setzt das, Headless-Läufe nicht.
 static INTERACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -113,11 +132,24 @@ mod linux {
         Ok(p)
     }
 
-    fn is_mounted(mp: &std::path::Path) -> bool {
-        let want = mount_escape(&mp.to_string_lossy());
-        std::fs::read_to_string("/proc/mounts")
-            .map(|s| s.lines().any(|l| l.split(' ').nth(1) == Some(want.as_str())))
-            .unwrap_or(false)
+    /// Welche Freigabe ist gerade eingebunden (maskiert wie in `/proc/mounts`)?
+    fn mounted_source(mp: &std::path::Path) -> Option<String> {
+        source_of(&std::fs::read_to_string("/proc/mounts").ok()?, &mount_escape(&mp.to_string_lossy()))
+    }
+
+    /// Hängt die Freigabe aus. Ohne Root-Rechte erlaubt `umount` das nur, wenn der fstab-Eintrag (`user`) zur
+    /// eingebundenen Freigabe passt; nach geänderten Einstellungen steht dort womöglich schon die neue.
+    fn umount(mp: &std::path::Path, source: &str, lazy: bool) -> Result<std::process::Output> {
+        let fstab = std::fs::read_to_string(FSTAB).unwrap_or_default();
+        let ours = source_of(&fstab, &mount_escape(&mp.to_string_lossy())).is_some_and(|s| same_share(&s, source));
+        let mut c = Command::new(if ours { "umount" } else { "pkexec" });
+        if !ours {
+            c.arg("umount");
+        }
+        if lazy {
+            c.arg("-l");
+        }
+        c.arg(mp).output().context("umount konnte nicht gestartet werden")
     }
 
     fn cred_path() -> Result<PathBuf> {
@@ -146,13 +178,6 @@ mod linux {
             md.uid(),
             md.gid()
         ))
-    }
-
-    fn in_fstab(mp: &std::path::Path) -> bool {
-        let want = mount_escape(&mp.to_string_lossy());
-        std::fs::read_to_string("/etc/fstab")
-            .map(|s| s.lines().any(|l| !l.trim_start().starts_with('#') && l.split_whitespace().nth(1) == Some(want.as_str())))
-            .unwrap_or(false)
     }
 
     /// Steht genau die Zeile für die aktuellen Einstellungen in `/etc/fstab` (und keine andere für den Mountpunkt)?
@@ -231,15 +256,21 @@ mod linux {
     /// Liefert `true`, wenn die App die Freigabe neu eingebunden hat.
     pub fn mount(cfg: &Config, password: &str) -> Result<bool> {
         let mp = mount_point()?;
-        if is_mounted(&mp) {
-            if mount_alive(&mp) {
+        if let Some(source) = mounted_source(&mp) {
+            let wanted = same_share(&source, &mount_escape(&format!("//{}/{}", cfg.host, cfg.share)));
+            let alive = mount_alive(&mp);
+            if alive && wanted {
                 // Rest einer älteren App-Version, die die Datei nach dem Einbinden liegen ließ
                 let _ = std::fs::remove_file(cred_path()?);
                 return Ok(false);
             }
-            // Toter Mount: „lazy“ aushängen (ein normales umount hinge ebenfalls) und unten neu einbinden
-            let out = if in_fstab(&mp) { Command::new("umount").arg("-l").arg(&mp).output() } else { Command::new("pkexec").args(["umount", "-l"]).arg(&mp).output() }.context("umount konnte nicht gestartet werden")?;
+            // Andere Freigabe (NAS oder Freigabe in den Einstellungen geändert): trennen, sonst ginge das Backup weiter
+            // ans alte Ziel. Toter Mount: „lazy“ aushängen (ein normales umount hinge ebenfalls). Danach neu einbinden
+            let out = umount(&mp, &source, !alive)?;
             if !out.status.success() {
+                if alive {
+                    bail!("Es ist noch eine andere Freigabe eingebunden ({source}), und sie ließ sich nicht trennen: {}", String::from_utf8_lossy(&out.stderr).trim());
+                }
                 bail!("Die Freigabe ist eingebunden, antwortet aber nicht, und ließ sich nicht trennen: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
         }
@@ -282,14 +313,8 @@ mod linux {
 
     pub fn unmount(_cfg: &Config) -> Result<()> {
         let mp = mount_point()?;
-        if !is_mounted(&mp) {
-            return Ok(());
-        }
-        let out = if in_fstab(&mp) {
-            Command::new("umount").arg(&mp).output()?
-        } else {
-            Command::new("pkexec").arg("umount").arg(&mp).output()?
-        };
+        let Some(source) = mounted_source(&mp) else { return Ok(()) };
+        let out = umount(&mp, &source, false)?;
         if !out.status.success() {
             bail!("umount fehlgeschlagen: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -463,8 +488,15 @@ mod windows {
     /// am selben Server (Fehler 1219), wird die Freigabe unter einem Alias-Namen des Servers verbunden.
     pub fn mount(cfg: &Config, password: &str) -> Result<bool> {
         match connect(&cfg.host, cfg, password)? {
-            Conn::Existing => return Ok(false),
-            Conn::New => return Ok(true),
+            // Den Namen immer setzen: Ein Alias eines früheren NAS (Einstellungen geändert) gälte sonst weiter
+            Conn::Existing => {
+                set_host(&cfg.host);
+                return Ok(false);
+            }
+            Conn::New => {
+                set_host(&cfg.host);
+                return Ok(true);
+            }
             Conn::Conflict => {}
         }
         for alias in aliases(&cfg.host) {
@@ -514,6 +546,19 @@ mod tests {
     fn mount_escape_wie_fstab() {
         assert_eq!(mount_escape("/home/a b/c\\d"), "/home/a\\040b/c\\134d");
         assert_eq!(mount_escape("/ohne"), "/ohne");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eingebundene_freigabe_wird_erkannt() {
+        let mp = "/home/a\\040b/mnt";
+        let table = format!("# //alt/x {mp} cifs\n/dev/sda1 / btrfs rw 0 0\n//nas/Daten\\040neu {mp} cifs rw 0 0\n");
+        let source = source_of(&table, mp).unwrap();
+        assert!(same_share(&source, &mount_escape("//NAS/daten neu")));
+        assert!(same_share("\\134\\134nas\\134daten", "//nas/daten/"));
+        assert!(!same_share(&source, "//nas2/Daten\\040neu"));
+        assert!(!same_share(&source, "//nas/Daten"));
+        assert_eq!(source_of(&table, "/mnt"), None);
     }
 
     #[cfg(unix)]
