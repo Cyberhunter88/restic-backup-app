@@ -57,7 +57,7 @@ pub fn overdue_days(now: NaiveDateTime, last_success: Option<NaiveDateTime>, war
 
 /// Die Meldung höchstens einmal je 24 Stunden.
 pub fn notice_allowed(last_notice: Option<NaiveDateTime>, now: NaiveDateTime) -> bool {
-    last_notice.is_none_or(|t| now.signed_duration_since(t).num_hours() >= 24)
+    last_notice.is_none_or(|t| config::from_future(t, now) || now.signed_duration_since(t).num_hours() >= 24)
 }
 
 /// Meldet „Backup überfällig“, wenn die Warnschwelle erreicht ist (höchstens einmal je 24 Stunden). Gelang noch
@@ -238,5 +238,7 @@ mod tests {
         assert!(notice_allowed(None, at(5, 12, 0)));
         assert!(!notice_allowed(Some(at(5, 1, 0)), at(5, 12, 0)));
         assert!(notice_allowed(Some(at(4, 11, 0)), at(5, 12, 0)));
+        // Uhr ging falsch: ein Zeitstempel aus der Zukunft unterdrückt die Warnung nicht
+        assert!(notice_allowed(Some(at(20, 12, 0)), at(5, 12, 0)));
     }
 }

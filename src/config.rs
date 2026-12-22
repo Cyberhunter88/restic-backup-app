@@ -271,6 +271,13 @@ pub fn last_check_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("last-check.txt"))
 }
 
+/// Liegt der Zeitstempel in der Zukunft? Dann ging die Uhr beim Schreiben falsch (leere BIOS-Batterie), und er darf
+/// nichts aufhalten: Ein „letzter Erfolg“ von übernächstem Jahr hielte sonst alle Backups bis dahin still an.
+/// Bis zu einem Tag Abstand ist normal (Zeitumstellung, Reise in eine andere Zeitzone).
+pub fn from_future(t: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> bool {
+    t.signed_duration_since(now) > chrono::Duration::days(1)
+}
+
 /// Ergebnis der letzten Repository-Prüfung.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LastCheck {
@@ -298,7 +305,7 @@ fn parse_last_check(text: &str) -> Option<LastCheck> {
 
 /// Ist eine Prüfung fällig? Ohne bisherige Prüfung: ja (sofern aktiviert).
 pub fn check_due(last: Option<&LastCheck>, interval_days: u32, now: chrono::NaiveDateTime) -> bool {
-    interval_days > 0 && last.is_none_or(|l| now.signed_duration_since(l.time).num_days() >= interval_days as i64)
+    interval_days > 0 && last.is_none_or(|l| from_future(l.time, now) || now.signed_duration_since(l.time).num_days() >= interval_days as i64)
 }
 
 /// Abstand in Tagen, in dem `forget` zusätzlich mit `--prune` läuft (Prune liest über SMB den ganzen Index).
@@ -311,8 +318,7 @@ pub fn last_prune_path() -> Result<PathBuf> {
 pub fn write_last_prune() {
     if let Ok(p) = last_prune_path() {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = write_atomic(&p, &format!("{}	ok
-", chrono::Local::now().format(CHECK_FMT)));
+        let _ = write_atomic(&p, &format!("{}\tok\n", chrono::Local::now().format(CHECK_FMT)));
     }
 }
 
@@ -322,7 +328,7 @@ pub fn read_last_prune() -> Option<LastCheck> {
 
 /// Ist wieder ein Prune fällig? Ohne bisherigen Prune: ja.
 pub fn prune_due(last: Option<&LastCheck>, now: chrono::NaiveDateTime) -> bool {
-    last.is_none_or(|l| now.signed_duration_since(l.time).num_days() >= PRUNE_INTERVAL_DAYS)
+    last.is_none_or(|l| from_future(l.time, now) || now.signed_duration_since(l.time).num_days() >= PRUNE_INTERVAL_DAYS)
 }
 
 /// Zeitstempel-Dateien im Datenverzeichnis (letzter Erfolg, Pause, Hinweise …).
@@ -360,7 +366,7 @@ fn now() -> chrono::NaiveDateTime {
 
 /// Zeitpunkt des letzten erfolgreichen Backups (auch mit Warnungen).
 pub fn read_last_success() -> Option<chrono::NaiveDateTime> {
-    read_ts("last-success.txt")
+    read_ts("last-success.txt").filter(|t| !from_future(*t, now()))
 }
 
 const SCHEDULE_FAILURES_FILE: &str = "schedule-failures.txt";
@@ -530,18 +536,21 @@ pub struct RunStatus {
     pub percent: f32,
     /// Aktueller Schritt
     pub text: String,
+    /// Fortschritt als Text (Dateien, Menge, Tempo), wenn es ohne Vorabzählung keinen Prozentwert gibt; sonst leer
+    pub detail: String,
 }
 
 fn format_run_status(s: &RunStatus) -> String {
     let started = s.started.map(|t| t.format(TS_FMT).to_string()).unwrap_or_default();
-    format!("{started}\t{:.4}\t{}\n", s.percent, s.text.replace(['\t', '\n', '\r'], " "))
+    let clean = |t: &str| t.trim_end().replace(['\t', '\n', '\r'], " ");
+    format!("{started}\t{:.4}\t{}\t{}\n", s.percent, clean(&s.text), clean(&s.detail))
 }
 
 fn parse_run_status(text: &str) -> RunStatus {
-    let mut parts = text.trim_end().splitn(3, '\t');
+    let mut parts = text.trim_end_matches('\n').splitn(4, '\t');
     let started = parts.next().and_then(|t| chrono::NaiveDateTime::parse_from_str(t, TS_FMT).ok());
     let percent = parts.next().and_then(|p| p.parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 1.0);
-    RunStatus { started, percent, text: parts.next().unwrap_or("").to_string() }
+    RunStatus { started, percent, text: parts.next().unwrap_or("").to_string(), detail: parts.next().unwrap_or("").to_string() }
 }
 
 /// Meldet den Fortschritt des laufenden Backups an andere Prozesse (die Fenster-Anzeige).
@@ -808,6 +817,19 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_from_the_future_do_not_block() {
+        let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, TS_FMT).unwrap();
+        let now = t("2026-11-10 20:00:00");
+        assert!(from_future(t("2038-01-01 00:00:00"), now));
+        // Zeitumstellung und Zeitzonenwechsel sind keine falsche Uhr
+        assert!(!from_future(t("2026-11-11 10:00:00"), now));
+        assert!(!from_future(t("2026-11-10 19:00:00"), now));
+        let wrong = LastCheck { time: t("2038-01-01 00:00:00"), ok: true };
+        assert!(check_due(Some(&wrong), 7, now) && prune_due(Some(&wrong), now));
+        assert!(!check_due(Some(&wrong), 0, now));
+    }
+
+    #[test]
     fn schedule_failures_format_and_streak() {
         let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, TS_FMT).unwrap();
         assert_eq!(parse_schedule_failures("3\t2026-11-10 20:00:00\n"), Some((3, t("2026-11-10 20:00:00"))));
@@ -847,9 +869,9 @@ mod tests {
     #[test]
     fn run_status_roundtrip_and_robust() {
         let t = chrono::NaiveDate::from_ymd_opt(2026, 11, 10).unwrap().and_hms_opt(16, 37, 5).unwrap();
-        let s = RunStatus { started: Some(t), percent: 0.42, text: "Sichere\tDateien\n".into() };
+        let s = RunStatus { started: Some(t), percent: 0.42, text: "Sichere\tDateien\n".into(), detail: "3 Dateien".into() };
         let back = parse_run_status(&format_run_status(&s));
-        assert_eq!(back, RunStatus { started: Some(t), percent: 0.42, text: "Sichere Dateien".into() });
+        assert_eq!(back, RunStatus { started: Some(t), percent: 0.42, text: "Sichere Dateien".into(), detail: "3 Dateien".into() });
         // Kaputte oder leere Datei: keine Panik, Standardwerte
         assert_eq!(parse_run_status(""), RunStatus::default());
         assert_eq!(parse_run_status("müll"), RunStatus { text: String::new(), ..Default::default() });

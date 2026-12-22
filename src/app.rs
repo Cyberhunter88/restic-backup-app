@@ -95,6 +95,8 @@ enum SnapPane {
 /// Zustand des Tabs „Snapshots“.
 struct SnapshotView {
     snapshots: Vec<Snapshot>,
+    /// Alle Quellordner der Snapshots für den Filter (einmal je Laden bestimmt statt bei jedem Frame)
+    folders: Vec<String>,
     loaded: bool,
     pane: SnapPane,
     compare_with: Option<String>,
@@ -127,6 +129,7 @@ impl Default for SnapshotView {
     fn default() -> Self {
         Self {
             snapshots: vec![],
+            folders: vec![],
             loaded: false,
             pane: SnapPane::Files,
             compare_with: None,
@@ -525,6 +528,11 @@ impl App {
                     match r {
                         Ok(mut s) => {
                             s.reverse();
+                            let folders: std::collections::BTreeSet<&String> = s.iter().flat_map(|s| &s.paths).collect();
+                            self.snap.folders = folders.into_iter().cloned().collect();
+                            if self.snap.folder.as_ref().is_some_and(|f| !self.snap.folders.contains(f)) {
+                                self.snap.folder = None;
+                            }
                             self.snap.snapshots = s;
                             self.snap.loaded = true;
                         }
@@ -655,6 +663,17 @@ impl App {
     fn save_config(&mut self) -> anyhow::Result<()> {
         self.cfg.validate()?;
         self.cfg.save()?;
+        // Anderes Repository: Snapshots und Größe des bisherigen nicht weiter anzeigen
+        if repo_changed(&self.saved, &self.cfg) {
+            self.snap = SnapshotView { restore_target: std::mem::take(&mut self.snap.restore_target), ..Default::default() };
+            self.overview = None;
+            self.overview_msg.clear();
+            // Die Ordneransicht hielte die alte Freigabe belegt; Aushängen kann dauern, daher nicht im Zeichen-Thread
+            #[cfg(target_os = "linux")]
+            if let Some(m) = self.browse.take() {
+                std::thread::spawn(move || drop(m));
+            }
+        }
         self.saved = self.cfg.clone();
         self.cfg_error = None;
         Ok(())
@@ -802,6 +821,11 @@ fn change_option(cfg: &mut Config, saved: &mut Config, persist: bool, change: im
     persist
 }
 
+/// Zeigen die Einstellungen auf ein anderes Repository?
+fn repo_changed(old: &Config, new: &Config) -> bool {
+    (&old.host, &old.share, &old.subpath) != (&new.host, &new.share, &new.subpath)
+}
+
 /// Eintrag der Seitenleiste: aktiver Tab mit Streifen am linken Rand, `marked` mit Punkt hinter dem Namen.
 fn nav_item(ui: &mut egui::Ui, name: &str, selected: bool, marked: bool) -> egui::Response {
     let p = pal(ui);
@@ -902,6 +926,19 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repo_change_is_detected() {
+        let old = Config::default();
+        let with = |change: fn(&mut Config)| {
+            let mut c = old.clone();
+            change(&mut c);
+            c
+        };
+        assert!(!repo_changed(&old, &with(|c| c.keep_daily = 99)));
+        assert!(repo_changed(&old, &with(|c| c.share = "neu".into())));
+        assert!(repo_changed(&old, &with(|c| c.subpath = "neu".into())));
+    }
 
     #[test]
     fn option_keeps_other_edits_unsaved() {

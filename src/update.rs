@@ -40,7 +40,10 @@ pub fn open_url(url: &str) {
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        // Auf das Ende warten (im Hintergrund), sonst bliebe je Aufruf ein Zombie-Prozess bis zum Beenden der App
+        if let Ok(mut child) = Command::new("xdg-open").arg(url).spawn() {
+            std::thread::spawn(move || child.wait());
+        }
     }
 }
 

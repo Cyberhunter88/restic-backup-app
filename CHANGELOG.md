@@ -2,6 +2,22 @@
 
 ## [Unveröffentlicht]
 
+## [0.5.1]
+
+### Behoben
+- Wiederherstellen einzelner Dateien oder Ordner mit `[`, `*`, `?` oder (Linux) `\` im Namen, z. B. „Rechnung [2024].pdf“: restic las den Pfad als Muster, stellte nichts oder zu viel wieder her, und die App meldete trotzdem Erfolg. Der Pfad gilt jetzt wörtlich.
+- Wurden NAS oder Freigabe in den Einstellungen geändert, sicherte die laufende App unter Linux weiter auf die noch eingebundene alte Freigabe (unter Windows konnte der Zweitname des alten NAS weitergelten). Jetzt wird die alte Freigabe getrennt und die neue verbunden; Snapshot-Liste und Repository-Größe des alten Repositorys verschwinden.
+- Räumte ein anderer Rechner gerade auf, scheiterte ein Backup sofort mit „Repository nicht erreichbar“, statt wie vorgesehen auf die Sperre zu warten: Schon der Zugriffstest davor legte eine Sperre an.
+- Ging die Uhr beim letzten Backup falsch (Datum in der Zukunft), hielt der Zeitplan bis zu diesem Datum still und ohne Warnung an.
+- Abbrechen, nachdem der Snapshot schon geschrieben war, zählt nicht mehr als abgebrochenes Backup.
+- Suche nach Namen, die mit `-` beginnen.
+
+### Geändert
+- Ein laufendes Zeitplan-Backup zeigt im Fenster Dateien, Menge und Tempo, wenn nicht vorab gezählt wird (Standard). Bisher blieb der Balken bei 0 %.
+- Abbrechen eines Zeitplan-Laufs wirkt auch während der Wartezeit auf das NAS sofort.
+- Jeder überwachte restic-Aufruf endet bis zu 0,2 s früher; die Snapshot-Liste rechnet bei vielen Snapshots weniger.
+- Abhängigkeiten aktualisiert.
+
 ## [0.5.0]
 
 ### Neu

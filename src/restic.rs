@@ -339,7 +339,7 @@ pub fn tuning_for(version: Option<(u32, u32)>) -> Tuning {
 /// So lange wartet restic, wenn ein anderer Rechner das Repository gerade sperrt (z. B. sein Backup oder Prune).
 const RETRY_LOCK: &str = "5m";
 
-/// Für Aufrufe, die nur lesen (`snapshots`, `ls`, `find`, `diff`, `stats`): ohne Sperrdatei. Das spart über SMB je
+/// Für Aufrufe, die nur lesen (`cat config`, `snapshots`, `ls`, `find`, `diff`, `stats`): ohne Sperrdatei. Das spart über SMB je
 /// Aufruf das Anlegen, Erneuern und Löschen der Sperre, und die Aufrufe gelingen auch, während ein anderer Rechner
 /// das Repository exklusiv sperrt (z. B. beim `prune`). Schreibende Aufrufe und `check` behalten die Sperre.
 const NO_LOCK: &str = "--no-lock";
@@ -521,7 +521,7 @@ impl Restic {
 
     /// Prüft den Zustand des Repos (Exit 10 = nicht vorhanden, 12 = falsches Passwort).
     pub fn probe(&self) -> RepoState {
-        match self.cmd(&Self::s(&["cat", "config"])).output() {
+        match self.cmd(&Self::s(&["cat", "config", NO_LOCK])).output() {
             Err(e) => RepoState::Error(format!("'{}' konnte nicht gestartet werden: {e}", self.bin)),
             Ok(o) if o.status.success() => RepoState::Ok,
             Ok(o) => match o.status.code() {
@@ -571,7 +571,7 @@ impl Restic {
 
     /// Sucht Dateien und Ordner nach Namen in einem Snapshot (`restic find`, ohne Beachtung der Groß-/Kleinschreibung).
     pub fn find(&self, snapshot: &str, term: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Node>> {
-        let out = self.run_cancellable(&["find".into(), "--json".into(), NO_LOCK.into(), "--ignore-case".into(), "--snapshot".into(), snapshot.into(), find_pattern(term)], cancel)?;
+        let out = self.run_cancellable(&["find".into(), "--json".into(), NO_LOCK.into(), "--ignore-case".into(), "--snapshot".into(), snapshot.into(), "--".into(), find_pattern(term)], cancel)?;
         Ok(parse_find(&out, limit))
     }
 
@@ -615,7 +615,7 @@ impl Restic {
 
     /// Stellt einzelne Pfade eines Snapshots mit `--verify` in `target` wieder her (Probe-Wiederherstellung).
     pub fn restore_sample(&self, snapshot: &str, target: &str, paths: &[String], cancel: &AtomicBool) -> Result<()> {
-        self.run_cancellable(&crate::restore::sample_restore_args(snapshot, target, paths), cancel).map(|_| ())
+        self.run_cancellable(&with_retry_lock(crate::restore::sample_restore_args(snapshot, target, paths), self.version()), cancel).map(|_| ())
     }
 
     /// Startet `restic mount` nach `mp` und wartet, bis die Ordner erscheinen (höchstens 60 s). Ohne Sperre
@@ -716,14 +716,15 @@ impl Restic {
         let cancelled = AtomicBool::new(false);
         std::thread::scope(|sc| {
             // Wächter: beendet den restic-Prozess, sobald abgebrochen wird
-            sc.spawn(|| {
+            let watcher = sc.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
                     if cancel.load(Ordering::Relaxed) {
                         cancelled.store(true, Ordering::Relaxed);
                         stop_child(&child, &done);
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    // Wird am Ende geweckt: Mit `sleep` dauerte jeder noch so kurze Aufruf bis zu 200 ms länger
+                    std::thread::park_timeout(std::time::Duration::from_millis(200));
                 }
             });
             // Bytes statt `lines()`: eine nicht-UTF-8-Zeile (z. B. exotischer Dateiname) würde sonst das Lesen
@@ -739,6 +740,7 @@ impl Restic {
                 on_line(&String::from_utf8_lossy(&buf));
             }
             done.store(true, Ordering::Relaxed);
+            watcher.thread().unpark();
         });
         let status = child.lock().unwrap().wait()?;
         if cancelled.load(Ordering::Relaxed) {
@@ -769,7 +771,8 @@ impl Restic {
                 on_event(ev);
             }
         })?;
-        if s.cancelled {
+        // Kam der Abbruch erst, als der Snapshot schon geschrieben war, ist das Backup gelungen
+        if s.cancelled && !got_summary {
             bail!("Backup abgebrochen");
         }
         let (status, err) = (s.status, s.stderr);
@@ -920,10 +923,59 @@ kein json
             assert_eq!(r.find(&snaps[0].id, "a.txt", 10, &no_cancel)?.len(), 1);
             r.diff(&snaps[0].id, &snaps[1].id)?;
             r.stats(&no_cancel)?;
+            // Auch der Zugriffstest vor jedem Backup: Er scheiterte sonst, während ein anderer Rechner aufräumt
+            assert_eq!(r.probe(), RepoState::Ok);
             Ok(())
         })();
         std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o755)).unwrap();
         result.unwrap();
+    }
+
+    /// Dateinamen mit Platzhalter-Zeichen: Der Pfad gilt wörtlich, restic läse ihn sonst als Muster.
+    #[cfg(unix)]
+    #[test]
+    fn restores_names_with_glob_characters() {
+        if Command::new("restic").arg("version").output().is_err() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("daten [alt]");
+        std::fs::create_dir(&src).unwrap();
+        for n in ["Rechnung [2024].txt", "x*y.txt", "xzy.txt", "a?b.txt", "back\\slash.txt", "-rf.txt"] {
+            std::fs::write(src.join(n), n).unwrap();
+        }
+        let r = Restic { bin: "restic".into(), repo: d.path().join("repo").to_string_lossy().into(), password: "pw".into() };
+        r.init().unwrap();
+        let sources = [src.to_string_lossy().into_owned()];
+        let no_cancel = AtomicBool::new(false);
+        r.backup(&BackupOptions { sources: &sources, host: "testhost", ..Default::default() }, &no_cancel, |_| {}).unwrap();
+        for (i, n) in ["Rechnung [2024].txt", "x*y.txt", "a?b.txt", "back\\slash.txt"].into_iter().enumerate() {
+            let target = d.path().join(format!("ziel{i}"));
+            let path = src.join(n).to_string_lossy().into_owned();
+            r.restore(&RestoreOptions { snapshot: "latest", target: &target.to_string_lossy(), include: Some(&path), ..Default::default() }, &no_cancel, |_| {}).unwrap();
+            let got: Vec<_> = std::fs::read_dir(crate::restore::restored_path(&target, &src.to_string_lossy())).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            assert_eq!(got, [n]);
+        }
+        // Ein Suchbegriff mit Bindestrich ist kein Schalter
+        assert_eq!(r.find("latest", "-rf*", 10, &no_cancel).unwrap().len(), 1);
+    }
+
+    /// Abbruch, nachdem der Snapshot geschrieben ist: Das Backup zählt als gelungen, vorher als abgebrochen.
+    #[cfg(unix)]
+    #[test]
+    fn cancel_after_summary_keeps_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        for (summary, ok) in [(true, true), (false, false)] {
+            let bin = d.path().join(format!("restic-{summary}"));
+            let line = if summary { r#"echo '{"message_type":"summary","snapshot_id":"abc"}'"# } else { r#"echo '{"message_type":"status"}'"# };
+            std::fs::write(&bin, format!("#!/bin/sh\ntrap 'exit 130' INT\n[ \"$1\" = version ] && {{ echo 'restic 0.20.0'; exit 0; }}\n{line}\ni=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let r = Restic { bin: bin.to_string_lossy().into(), repo: "x".into(), password: "x".into() };
+            let cancel = AtomicBool::new(false);
+            let res = r.backup(&BackupOptions::default(), &cancel, |_| cancel.store(true, Ordering::Relaxed));
+            assert_eq!(res.is_ok(), ok, "{res:?}");
+        }
     }
 
     /// Braucht FUSE: `cargo test live_mount_browse -- --ignored`
