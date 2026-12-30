@@ -2,6 +2,8 @@
 
 ## [Unveröffentlicht]
 
+## [0.6.0]
+
 ### Neu
 - Geführte Einrichtung in fünf Schritten: NAS (mit Verbindungstest), Repository (neu oder vorhanden, wird geprüft), Ordner, Zeitplan, erstes Backup. Sie erscheint im Tab „Backup“, solange nichts eingerichtet ist; von Hand geht es weiterhin über „Einstellungen“.
 - Wiederherstellen → „Datei suchen“: sucht über alle Sicherungsstände und zeigt zu jeder Datei alle Versionen mit Änderungsdatum und Größe, jede einzeln wiederherstellbar.
