@@ -19,6 +19,7 @@
 - Der Tab „Snapshots“ heißt „Wiederherstellen“, Snapshots heißen in der Oberfläche „Sicherungsstände“. Die Liste ist nach Zeiträumen gegliedert (Heute, Gestern, …); Rechner und Ordner stehen nur noch in den Zeilen, wenn sie sich unterscheiden.
 - Dateien zeigen ihr Änderungsdatum; Größen stehen mit Komma („1,5 GB“).
 - Schnellauswahl „1× täglich“ steht auf 12:00, weil ein PC nachts meist aus ist. Bestehende Zeitpläne ändern sich nicht.
+- Abhängigkeiten: `zbus` und `zvariant` (Desktop-Kommunikation unter Linux) aktualisiert, das schließt bekannte Sicherheitslücken (RUSTSEC-2026-0724, -0740, -0741).
 
 ### Behoben
 - Die Prüfung des Repositorys benutzte immer die gespeicherten Passwörter, auch wenn gerade neue eingetippt waren.
