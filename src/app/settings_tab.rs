@@ -17,29 +17,29 @@ fn removable_list(ui: &mut egui::Ui, items: &mut Vec<String>) {
 }
 
 /// Beschriftetes Textfeld in einem Grid.
-fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+pub(super) fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.label(label);
     ui.add(egui::TextEdit::singleline(value).desired_width(340.0).hint_text(hint));
     ui.end_row();
 }
 
-fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
+pub(super) fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.label(label);
-    ui.add(egui::TextEdit::singleline(value).password(true).desired_width(340.0).hint_text("leer = unverändert"));
+    ui.add(egui::TextEdit::singleline(value).password(true).desired_width(340.0).hint_text(hint));
     ui.end_row();
 }
 
 impl App {
-    /// Notfall-Zugang: Ohne das Repo-Passwort ist das Backup wertlos, und es liegt nur im Schlüsselbund dieses
+    /// Notfall-Zugang: Ohne das Repository-Passwort ist das Backup wertlos, und es liegt nur im Schlüsselbund dieses
     /// Rechners. Anzeigen und Kopieren, dazu ein Hinweis, bis der Nutzer bestätigt, dass er es aufbewahrt.
     fn repo_password_backup(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let body = |app: &mut App, ui: &mut egui::Ui| {
-            ui.label("Ohne das Repo-Passwort lässt sich das Backup nicht wiederherstellen, auch nicht von einem anderen Rechner. Es liegt nur im Schlüsselbund dieses Rechners: Bewahre es zusätzlich im Passwort-Manager oder auf Papier auf.");
+            ui.label("Ohne das Repository-Passwort lässt sich das Backup nicht wiederherstellen, auch nicht von einem anderen Rechner. Es liegt nur im Schlüsselbund dieses Rechners: Bewahre es zusätzlich im Passwort-Manager oder auf Papier auf.");
             ui.horizontal_wrapped(|ui| {
                 match app.form.shown_repo_pw.clone() {
                     None => {
-                        if ui.button("Repo-Passwort anzeigen").clicked() {
+                        if ui.button("Repository-Passwort anzeigen").clicked() {
                             app.show_repo_password(&ctx);
                         }
                     }
@@ -61,7 +61,7 @@ impl App {
         };
         ui.add_space(4.0);
         if self.cfg.repo_pw_noted {
-            egui::CollapsingHeader::new("Notfall: Repo-Passwort").id_salt("repo_pw_backup").show(ui, |ui| body(self, ui));
+            egui::CollapsingHeader::new("Notfall: Repository-Passwort").id_salt("repo_pw_backup").show(ui, |ui| body(self, ui));
         } else {
             ui::notice(ui, Tone::Warn, |ui| body(self, ui));
         }
@@ -72,21 +72,20 @@ impl App {
         // Speichern-Leiste bleibt unten sichtbar, der Rest scrollt
         egui::Panel::bottom("save_bar").frame(Frame::new().fill(pal(ui).bg).inner_margin(Margin::symmetric(0, 8))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let unsaved = self.unsaved();
+                let unsaved = self.unsaved_settings();
                 // Nach einer unlesbaren Datei muss sich auch ein unveränderter Stand speichern lassen
-                if ui.add_enabled((unsaved || self.cfg_error.is_some()) && !self.busy, ui::primary("Speichern")).clicked() {
-                    self.status = match self.save() {
-                        Ok(()) => "Gespeichert.".into(),
-                        Err(e) => format!("FEHLER: {e:#}"),
-                    };
+                if ui.add_enabled((unsaved || self.cfg_error.is_some()) && !self.busy, ui::primary("Speichern")).on_hover_text("Strg+S").clicked() {
+                    self.save_clicked();
                 }
-                if unsaved && ui.add_enabled(!self.busy, egui::Button::new("Verwerfen")).on_hover_text("Zurück zum gespeicherten Stand").clicked() {
-                    self.cfg = self.saved.clone();
+                if unsaved && ui.button("Verwerfen").on_hover_text("Zurück zum gespeicherten Stand").clicked() {
+                    self.cfg = self.saved.with_schedule_of(&self.cfg);
                     self.form.smb_pw.clear();
                     self.form.repo_pw.clear();
                     self.status.clear();
                 }
-                if self.status.is_empty() && self.unsaved() {
+                if unsaved && self.busy {
+                    ui.label(RichText::new("Speichern geht, sobald die laufende Aufgabe fertig ist.").color(pal(ui).muted));
+                } else if unsaved && !self.status.starts_with("FEHLER") {
                     ui.label(RichText::new("Nicht gespeicherte Änderungen").color(pal(ui).warn));
                 } else {
                     ui::status(ui, &self.status);
@@ -95,52 +94,33 @@ impl App {
         });
         ui.heading("Einstellungen");
         self.config_error_card(ui);
-        if self.busy {
-            ui::hint(ui, "Gesperrt, solange ein Lauf aktiv ist.");
-        }
-        let locked = self.busy;
         egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink(false).show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-            ui::section(ui, "Quellordner", |ui| {
-                if self.cfg.sources.is_empty() {
-                    ui::hint(ui, "Noch keine Ordner ausgewählt.");
-                }
-                removable_list(ui, &mut self.cfg.sources);
-                if ui.button("Ordner hinzufügen …").clicked() && let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    let p = p.to_string_lossy().into_owned();
-                    if !self.cfg.sources.contains(&p) {
-                        self.cfg.sources.push(p);
-                    }
-                }
+            ui::section(ui, "Ordner, die gesichert werden", |ui| {
+                self.source_list(ui);
             });
 
             ui::section(ui, "NAS-Verbindung", |ui| {
-                egui::Grid::new("nas").num_columns(2).min_col_width(110.0).spacing([14.0, 10.0]).show(ui, |ui| {
-                    field(ui, "NAS-Host", &mut self.cfg.host, "z. B. nas.local");
-                    field(ui, "Freigabe", &mut self.cfg.share, "Name der SMB-Freigabe");
-                    field(ui, "SMB-Benutzer", &mut self.cfg.smb_user, "");
-                    secret_field(ui, "SMB-Passwort", &mut self.form.smb_pw);
-                });
+                self.nas_fields(ui);
             });
 
             ui::section(ui, "Repository", |ui| {
-                egui::Grid::new("repo").num_columns(2).min_col_width(110.0).spacing([14.0, 10.0]).show(ui, |ui| {
-                    field(ui, "Unterordner", &mut self.cfg.subpath, "Ordner des restic-Repos in der Freigabe");
-                    secret_field(ui, "Repo-Passwort", &mut self.form.repo_pw);
+                egui::Grid::new("repo").num_columns(2).min_col_width(135.0).spacing([14.0, 10.0]).show(ui, |ui| {
+                    field(ui, "Unterordner", &mut self.cfg.subpath, "Ordner in der Freigabe");
+                    secret_field(ui, "Repository-Passwort", &mut self.form.repo_pw, "leer = unverändert");
                 });
                 self.repo_password_backup(ui);
-                ui.checkbox(&mut self.cfg.allow_init, "Neues Repo anlegen, falls keins existiert");
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.busy, egui::Button::new("Repo prüfen")).clicked() {
-                        let cfg = self.cfg.clone();
-                        self.form.repo_msg = "Prüfe Repository …".into();
-                        self.spawn(ui.ctx(), move |tx| {
-                            let _ = tx.send(Msg::RepoInfo(job::describe_repo(&cfg).map_err(|e| format!("{e:#}"))));
+                ui.checkbox(&mut self.cfg.allow_init, "Neues Repository anlegen, falls dort keins liegt");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!self.busy, egui::Button::new("Verbindung prüfen")).on_hover_text("Prüft NAS, Freigabe und Repository mit den Angaben oben, auch wenn sie noch nicht gespeichert sind.").clicked() {
+                        self.form.repo_msg = "Prüfe Verbindung …".into();
+                        let (cfg, pw) = self.typed_config();
+                        self.spawn(ui.ctx(), "Prüft Verbindung …", move |tx| {
+                            let _ = tx.send(Msg::RepoInfo(job::describe_repo(&cfg, &pw).map_err(|e| format!("{e:#}"))));
                         });
                     }
                     ui::status(ui, &self.form.repo_msg);
                 });
-                ui::hint(ui, "Bestehendes Repo verwenden: Freigabe und Unterordner wie im Repo angeben, Passwort eintragen, dann „Repo prüfen“.");
+                ui::hint(ui, "Das Repository ist der verschlüsselte Ordner auf dem NAS mit allen Sicherungsständen. Ein vorhandenes lässt sich weiterbenutzen: Unterordner und Passwort eintragen, dann „Verbindung prüfen“.");
             });
 
             ui::section(ui, "Ausschlüsse", |ui| {
@@ -181,18 +161,18 @@ impl App {
                     ui.label("Jährlich");
                     ui.add(egui::DragValue::new(&mut self.cfg.keep_yearly).range(0..=999));
                 });
-                ui::hint(ui, "So viele Snapshots pro Zeitraum bleiben erhalten, ältere werden nach jedem Backup entfernt.");
+                ui::hint(ui, "So viele Sicherungsstände bleiben je Zeitraum erhalten, ältere werden nach jedem Backup entfernt.");
             });
 
             ui.add_space(10.0);
             egui::CollapsingHeader::new(RichText::new("Erweitert").strong().size(15.5)).id_salt("advanced").show(ui, |ui| {
-                egui::Grid::new("advanced_grid").num_columns(2).min_col_width(110.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("advanced_grid").num_columns(2).min_col_width(135.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     field(ui, "restic-Programm", &mut self.cfg.restic_bin, "restic");
                     field(ui, "Rechnername", &mut self.cfg.backup_host, "leer = Name dieses Rechners (fest wählen, falls er sich ändert)");
                 });
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.cfg.separate_snapshots, "Jeden Ordner als eigenen Snapshot sichern");
-                ui::hint_long(ui, "hint_sep", "Je Ordner ein Snapshot; die Aufbewahrung gilt dann je Ordner.", "Z. B. getrennte Snapshots für C:\\Users\\admin und C:\\Users\\xyz. Bereits vorhandene gemeinsame Snapshots bleiben bestehen und müssen bei Bedarf manuell gelöscht werden.");
+                ui.checkbox(&mut self.cfg.separate_snapshots, "Jeden Ordner als eigenen Sicherungsstand führen");
+                ui::hint_long(ui, "hint_sep", "Die Aufbewahrung gilt dann je Ordner.", "Z. B. getrennte Stände (restic: Snapshots) für C:\\Users\\admin und C:\\Users\\xyz. Vorhandene gemeinsame Stände bleiben bestehen und müssen bei Bedarf von Hand gelöscht werden.");
                 ui.checkbox(&mut self.cfg.exclude_caches, "Ordner mit CACHEDIR.TAG ausschließen");
                 #[cfg(unix)]
                 ui.checkbox(&mut self.cfg.one_file_system, "Nicht in andere Laufwerke und Netzfreigaben wechseln")
@@ -228,20 +208,48 @@ impl App {
                     ui.label("frei sind (0 = aus)");
                 });
             });
-            });
         });
     }
 
-    fn save(&mut self) -> anyhow::Result<()> {
-        self.save_config()?;
-        if !self.form.smb_pw.is_empty() {
-            secrets::set(Secret::Smb, &self.form.smb_pw)?;
-            self.form.smb_pw.clear();
+    pub(super) fn save_clicked(&mut self) {
+        self.status = match self.save_settings() {
+            Ok(()) => "Gespeichert.".into(),
+            Err(e) => format!("FEHLER: {e:#}"),
+        };
+    }
+
+    /// Einstellungen und Passwörter so, wie sie gerade im Formular stehen (für Prüfungen vor dem Speichern).
+    pub(super) fn typed_config(&self) -> (Config, job::Passwords) {
+        let mut cfg = self.cfg.clone();
+        for s in [&mut cfg.host, &mut cfg.share, &mut cfg.smb_user] {
+            *s = s.trim().to_string();
         }
-        if !self.form.repo_pw.is_empty() {
-            secrets::set(Secret::Repo, &self.form.repo_pw)?;
-            self.form.repo_pw.clear();
+        (cfg, job::Passwords::typed(&self.form.smb_pw, &self.form.repo_pw))
+    }
+
+    /// Gewählte Quellordner mit „Ordner hinzufügen“ (auch in der Einrichtung).
+    pub(super) fn source_list(&mut self, ui: &mut egui::Ui) {
+        if self.cfg.sources.is_empty() {
+            ui::hint(ui, "Noch keine Ordner ausgewählt.");
         }
-        Ok(())
+        removable_list(ui, &mut self.cfg.sources);
+        if ui.button("Ordner hinzufügen …").clicked() && let Some(p) = rfd::FileDialog::new().pick_folder() {
+            let p = p.to_string_lossy().into_owned();
+            if !self.cfg.sources.contains(&p) {
+                self.cfg.sources.push(p);
+            }
+        }
+    }
+
+    /// Zugang zur Freigabe (auch in der Einrichtung).
+    pub(super) fn nas_fields(&mut self, ui: &mut egui::Ui) {
+        // Ohne gespeicherte Einrichtung gibt es noch kein Passwort, das „unverändert“ bleiben könnte
+        let pw_hint = if self.saved.is_ready() { "leer = unverändert" } else { "" };
+        egui::Grid::new("nas").num_columns(2).min_col_width(135.0).spacing([14.0, 10.0]).show(ui, |ui| {
+            field(ui, "NAS-Adresse", &mut self.cfg.host, "z. B. nas.local oder 192.168.1.10");
+            field(ui, "Freigabe", &mut self.cfg.share, "z. B. backup");
+            field(ui, "Benutzer", &mut self.cfg.smb_user, "Anmeldename auf dem NAS");
+            secret_field(ui, "Passwort", &mut self.form.smb_pw, pw_hint);
+        });
     }
 }

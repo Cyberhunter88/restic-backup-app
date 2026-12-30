@@ -3,6 +3,7 @@ use crate::restic::{BackupEvent, BackupOptions, BackupOutcome, RepoState, Restic
 use crate::secrets::{self, Secret};
 use crate::smb;
 use anyhow::{Context, Result, bail};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Gesetzt, wenn die App die Freigabe selbst eingebunden hat (nur dann wird sie auch wieder getrennt).
@@ -20,14 +21,101 @@ impl std::fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
-/// Mountet die Freigabe und liefert einen Restic-Wrapper für das Repo.
-pub fn open(cfg: &Config) -> Result<Restic> {
-    let smb_pw = secrets::get(Secret::Smb)?.context("Kein SMB-Passwort gespeichert")?;
-    let repo_pw = secrets::get(Secret::Repo)?.context("Kein Repo-Passwort gespeichert")?;
-    if smb::mount(cfg, &smb_pw)? {
+/// Das Fenster liest (Snapshots, Dateien), während ein Backup läuft: Nur ein Thread bindet die Freigabe zur selben
+/// Zeit ein, sonst mounten zwei nebeneinander.
+static MOUNT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Eingetippte, noch nicht gespeicherte Passwörter; `None` = das gespeicherte aus dem Schlüsselbund.
+#[derive(Clone, Default)]
+pub struct Passwords {
+    pub smb: Option<String>,
+    pub repo: Option<String>,
+}
+
+impl Passwords {
+    /// Leere Eingabefelder heißen „unverändert“.
+    pub fn typed(smb: &str, repo: &str) -> Self {
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        Self { smb: some(smb), repo: some(repo) }
+    }
+
+    fn smb(&self) -> Result<String> {
+        match &self.smb {
+            Some(p) => Ok(p.clone()),
+            None => secrets::get(Secret::Smb)?.context("Das Passwort für das NAS fehlt noch (Einstellungen → NAS-Verbindung)"),
+        }
+    }
+
+    fn repo(&self) -> Result<String> {
+        match &self.repo {
+            Some(p) => Ok(p.clone()),
+            None => secrets::get(Secret::Repo)?.context("Das Repository-Passwort fehlt noch (Einstellungen → Repository)"),
+        }
+    }
+}
+
+/// Bindet die Freigabe ein; `true`, wenn sie dafür neu verbunden wurde.
+fn mount(cfg: &Config, smb_pw: &str) -> Result<bool> {
+    let _one = MOUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = smb::mount(cfg, smb_pw)?;
+    if fresh {
         MOUNTED_BY_APP.store(true, Ordering::Relaxed);
     }
+    Ok(fresh)
+}
+
+/// Mountet die Freigabe und liefert einen Restic-Wrapper für das Repo.
+pub fn open(cfg: &Config) -> Result<Restic> {
+    let pw = Passwords::default();
+    let (smb_pw, repo_pw) = (pw.smb()?, pw.repo()?);
+    mount(cfg, &smb_pw)?;
     Ok(Restic { bin: cfg.restic_bin.clone(), repo: smb::repo_path(cfg)?, password: repo_pw })
+}
+
+/// Verbindet probeweise mit dem NAS, auch mit eingetippten Passwörtern. Liefert, ob das SMB-Passwort dabei wirklich
+/// geprüft wurde: War die Freigabe schon verbunden und lässt sich nicht trennen, sagt der Erfolg nichts über ein
+/// neues Passwort.
+pub fn check_nas(cfg: &Config, pw: &Passwords) -> Result<bool> {
+    if cfg.host.trim().is_empty() || cfg.share.trim().is_empty() {
+        bail!("NAS-Adresse und Freigabe eintragen");
+    }
+    let smb_pw = pw.smb()?;
+    // Vor dem Einbinden: Ein Tippfehler in der Adresse soll keine Passwort-Abfrage für /etc/fstab auslösen
+    if !smb::host_reachable(&cfg.host) {
+        bail!("Das NAS „{}“ antwortet nicht. Adresse prüfen: Ist es eingeschaltet und im selben Netz (SMB, Port 445)?", cfg.host.trim());
+    }
+    if pw.smb.is_some() && MOUNTED_BY_APP.load(Ordering::Relaxed) && smb::unmount(cfg).is_ok() {
+        MOUNTED_BY_APP.store(false, Ordering::Relaxed);
+    }
+    Ok(mount(cfg, &smb_pw)? || pw.smb.is_none())
+}
+
+/// Ergebnis von `check_repo`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoCheck {
+    /// Anzahl der Snapshots; `None`, wenn am Pfad kein Repository liegt
+    pub snapshots: Option<usize>,
+    /// Das eingetippte SMB-Passwort wurde wirklich benutzt (siehe `check_nas`)
+    pub smb_tested: bool,
+}
+
+/// Prüft NAS, Ordner und Repo-Passwort. Ein fehlendes Repository ist kein Fehler (vielleicht soll es erst entstehen).
+pub fn check_repo(cfg: &Config, pw: &Passwords) -> Result<RepoCheck> {
+    let repo_pw = pw.repo()?;
+    let smb_tested = check_nas(cfg, pw)?;
+    let r = Restic { bin: cfg.restic_bin.clone(), repo: smb::repo_path(cfg)?, password: repo_pw };
+    let snapshots = repo_snapshots(&r)?;
+    Ok(RepoCheck { snapshots, smb_tested })
+}
+
+/// Anzahl der Snapshots, `None` ohne Repository; falsches Passwort und Zugriffsfehler sind Fehler.
+fn repo_snapshots(r: &Restic) -> Result<Option<usize>> {
+    match r.probe() {
+        RepoState::Ok => Ok(Some(r.snapshots()?.len())),
+        RepoState::NotFound => Ok(None),
+        RepoState::WrongPassword => bail!("Repository gefunden, aber das Repository-Passwort ist falsch"),
+        RepoState::Error(e) => bail!("Kein Zugriff auf das Repository: {e}"),
+    }
 }
 
 /// Wie `open`, versucht es aber mehrfach (für Zeitplan-Läufe kurz nach dem Anmelden, wenn das
@@ -64,14 +152,21 @@ pub fn unmount_if_ours(cfg: &Config) -> Result<()> {
 }
 
 /// Beschreibung des Repo-Zustands für die Anzeige.
-pub fn describe_repo(cfg: &Config) -> Result<String> {
-    let r = open(cfg)?;
-    Ok(match r.probe() {
-        RepoState::Ok => format!("Repository vorhanden, {} Snapshot(s).", r.snapshots()?.len()),
-        RepoState::NotFound => "Am Pfad existiert kein Repository.".into(),
-        RepoState::WrongPassword => "Repository gefunden, aber das Passwort ist falsch.".into(),
-        RepoState::Error(e) => format!("Fehler beim Zugriff: {e}"),
-    })
+pub fn describe_repo(cfg: &Config, pw: &Passwords) -> Result<String> {
+    Ok(describe_check(&check_repo(cfg, pw)?, cfg.allow_init))
+}
+
+fn describe_check(c: &RepoCheck, allow_init: bool) -> String {
+    let mut s = match c.snapshots {
+        Some(1) => "Verbindung in Ordnung, Repository mit 1 Sicherungsstand gefunden.".to_string(),
+        Some(n) => format!("Verbindung in Ordnung, Repository mit {n} Sicherungsständen gefunden."),
+        None if allow_init => "Verbindung in Ordnung. Hier liegt noch kein Repository, das erste Backup legt es an.".into(),
+        None => "Warnung: Verbindung in Ordnung, aber hier liegt kein Repository. Unterordner prüfen oder „Neues Repository anlegen“ einschalten.".into(),
+    };
+    if !c.smb_tested {
+        s = format!("Warnung: {} Das neue NAS-Passwort wurde nicht geprüft, weil die Freigabe schon verbunden war.", s.trim_start_matches("Warnung: "));
+    }
+    s
 }
 
 /// Entfernt Repository-Sperren. Mit `remove_all` auch aktive (Läufe anderer Rechner sind dadurch nicht geschützt).
@@ -148,12 +243,12 @@ pub fn sample_restore(r: &Restic, host: &str, cancel: &AtomicBool) -> Result<Str
 
 fn sample_restore_into(r: &Restic, host: &str, target: &std::path::Path, cancel: &AtomicBool) -> Result<String> {
     let snaps = r.snapshots()?;
-    let snap = snaps.iter().rev().find(|s| s.hostname == host).or(snaps.last()).context("Das Repository enthält noch keinen Snapshot")?;
+    let snap = snaps.iter().rev().find(|s| s.hostname == host).or(snaps.last()).context("Das Repository enthält noch keinen Sicherungsstand")?;
     let mut sampler = crate::restore::Sampler::new(SAMPLE_FILES, SAMPLE_MAX_SIZE, sample_seed());
     r.sample_files(&snap.id, &mut sampler, cancel)?;
     let picked = sampler.picked;
     if picked.is_empty() {
-        bail!("Im Snapshot {} gibt es keine passenden Dateien für die Probe", &snap.id[..8.min(snap.id.len())]);
+        bail!("Im Sicherungsstand {} gibt es keine passenden Dateien für die Probe", &snap.id[..8.min(snap.id.len())]);
     }
     // Rest eines abgebrochenen Laufs entfernen; der Ordner liegt im Datenverzeichnis und wird nie gesichert
     let _ = std::fs::remove_dir_all(target);
@@ -174,7 +269,7 @@ fn sample_restore_into(r: &Restic, host: &str, target: &std::path::Path, cancel:
     result?;
     let bytes: u64 = picked.iter().map(|n| n.size).sum();
     Ok(format!(
-        "Probe-Wiederherstellung bestanden: {} Dateien ({}) aus Snapshot {} vom {} zurückgeholt und geprüft.",
+        "Probe-Wiederherstellung bestanden: {} Dateien ({}) aus dem Sicherungsstand {} vom {} zurückgeholt und geprüft.",
         picked.len(),
         crate::ui::human_bytes(bytes),
         &snap.id[..8.min(snap.id.len())],
@@ -273,7 +368,7 @@ fn backup_sources(r: &Restic, cfg: &Config, host: &str, cancel: &AtomicBool, mut
 pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log: impl FnMut(String), on_event: impl FnMut(BackupEvent)) -> Result<BackupOutcome> {
     cfg.validate()?;
     if !cfg.is_ready() {
-        bail!("Einstellungen unvollständig: NAS-Adresse, Freigabe und mindestens ein Quellordner sind nötig");
+        bail!("Einstellungen unvollständig: NAS-Adresse, Freigabe und mindestens ein Ordner sind nötig");
     }
     let _lock = crate::config::RunLock::acquire()?.ok_or(AlreadyRunning)?;
     log("Verbinde mit NAS …".into());
@@ -292,15 +387,15 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
                 log("Initialisiere neues Repository …".into());
                 r.init()?;
             }
-            RepoState::NotFound => bail!("Am Repo-Pfad existiert kein Repository. Unterordner prüfen oder „Neues Repo anlegen“ in den Einstellungen aktivieren."),
-            RepoState::WrongPassword => bail!("Repo-Passwort ist falsch"),
+            RepoState::NotFound => bail!("Im eingestellten Ordner existiert kein Repository. Unterordner prüfen oder „Neues Repository anlegen“ in den Einstellungen aktivieren."),
+            RepoState::WrongPassword => bail!("Das Repository-Passwort ist falsch"),
             RepoState::Error(e) => bail!("Repository nicht erreichbar: {e}"),
         }
         let outcome = backup_sources(&r, cfg, &host, cancel, &mut log, on_event)?;
         let mut outcome = outcome;
         // Der Snapshot ist schon geschrieben: scheitert nur das Aufräumen (z. B. Repo von einem anderen Rechner
         // gesperrt), ist das eine Warnung. Als Fehler würde der Zeitplan das Backup wiederholen.
-        log("Räume alte Snapshots auf …".into());
+        log("Räume alte Sicherungsstände auf …".into());
         // Prune (Index und Trees über SMB lesen, Packs umschreiben) ist langsam: nur alle paar Tage
         if host.is_empty() {
             // Ohne Rechnernamen würde forget die Snapshots aller Rechner im Repo ausdünnen
@@ -376,7 +471,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
     }
     result.map_err(|e| {
         if crate::restic::is_locked(&e) {
-            e.context("Das Repository ist gesperrt. Im Tab „Snapshots“ lassen sich die Sperren mit „Sperren entfernen“ löschen")
+            e.context("Das Repository ist gesperrt. Im Tab „Wiederherstellen“ lassen sich die Sperren unter „Wartung“ entfernen")
         } else {
             e
         }
@@ -402,13 +497,46 @@ mod tests {
         assert_eq!(run_outcome(Ok(true), true).0, RunResult::Ok);
         assert_eq!(run_outcome(Err("x"), true), (RunResult::Cancelled, "Backup abgebrochen.".into()));
         assert_eq!(run_outcome(Err("kaputt"), false), (RunResult::Failed, "FEHLER: kaputt".into()));
-        assert_eq!(summary_line("0123456789abcdef", 3, 2048), "Snapshot 01234567: 3 neue Dateien, 2.0 KB hinzugefügt");
+        assert_eq!(summary_line("0123456789abcdef", 3, 2048), "Snapshot 01234567: 3 neue Dateien, 2,0 KB hinzugefügt");
+    }
+
+    #[test]
+    fn repo_check_texts() {
+        let c = |snapshots, smb_tested| RepoCheck { snapshots, smb_tested };
+        let tone = |c: &RepoCheck, init| crate::ui::status_tone(&describe_check(c, init));
+        assert_eq!(tone(&c(Some(3), true), false), crate::ui::Tone::Ok);
+        assert_eq!(tone(&c(None, true), true), crate::ui::Tone::Ok);
+        assert_eq!(tone(&c(None, true), false), crate::ui::Tone::Warn);
+        assert_eq!(tone(&c(Some(3), false), false), crate::ui::Tone::Warn);
+        assert_eq!(describe_check(&c(None, false), false).matches("Warnung").count(), 1);
+    }
+
+    #[test]
+    fn typed_passwords_win_over_the_keyring() {
+        let pw = Passwords::typed("smb", "repo");
+        assert_eq!((pw.smb().unwrap(), pw.repo().unwrap()), ("smb".into(), "repo".into()));
+        let empty = Passwords::typed("", "");
+        assert!(empty.smb.is_none() && empty.repo.is_none());
+    }
+
+    #[test]
+    fn repo_probe_distinguishes_missing_and_wrong_password() {
+        if !restic_available() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (r, _) = setup(d.path(), &["admin"]);
+        assert_eq!(repo_snapshots(&r).unwrap(), Some(0));
+        let wrong = Restic { password: "falsch".into(), bin: r.bin.clone(), repo: r.repo.clone() };
+        assert!(repo_snapshots(&wrong).unwrap_err().to_string().contains("Passwort ist falsch"));
+        let missing = Restic { repo: d.path().join("nix").to_string_lossy().into(), bin: r.bin.clone(), password: r.password.clone() };
+        assert_eq!(repo_snapshots(&missing).unwrap(), None);
     }
 
     #[test]
     fn low_space_threshold() {
         const GB: u64 = 1024 * 1024 * 1024;
-        assert!(low_space_warning(Some(5 * GB), 20).unwrap().contains("5.0 GB"));
+        assert!(low_space_warning(Some(5 * GB), 20).unwrap().contains("5,0 GB"));
         assert_eq!(low_space_warning(Some(20 * GB), 20), None);
         assert_eq!(low_space_warning(Some(GB), 0), None);
         assert_eq!(low_space_warning(None, 20), None);
@@ -516,7 +644,7 @@ mod tests {
         assert!(stats.size > 0);
         assert!(stats.snapshots.is_none_or(|n| n == 2));
         r.check_subset(50, &AtomicBool::new(false)).unwrap();
-        let diff = r.diff(&snaps[0].id, &snaps[1].id).unwrap();
+        let diff = r.diff(&snaps[0].id, &snaps[1].id, &AtomicBool::new(false)).unwrap();
         assert!(diff.iter().any(|e| e.modifier == "+" && e.path.ends_with("neu.txt")));
     }
 }

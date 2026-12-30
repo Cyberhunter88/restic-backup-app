@@ -42,13 +42,13 @@ impl App {
             if ui.checkbox(&mut check, "Beim Start täglich nach einer neuen Version suchen").changed() {
                 self.set_option(|c| c.check_updates = check);
             }
-            ui::hint_long(ui, "hint_update", "Die Suche fragt nur die öffentliche GitHub-Release-Seite ab und sendet keine Daten.", "Update: neues Setup (Windows) bzw. .deb/AppImage (Linux) installieren – Einstellungen und Passwörter bleiben erhalten. Danach den Zeitplan einmal neu aktivieren.");
+            ui::hint_long(ui, "hint_update", "Die Suche fragt nur die öffentliche GitHub-Release-Seite ab und sendet keine Daten.", "Update: neues Setup (Windows) bzw. .deb/AppImage (Linux) installieren. Einstellungen, Passwörter und Zeitplan bleiben erhalten.");
         });
         ui::section(ui, "Einstellungen übertragen", |ui| {
             ui::hint(ui, "Einstellungen als Datei sichern oder auf einen anderen Rechner übernehmen. Passwörter sind nicht enthalten.");
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.busy, egui::Button::new("Exportieren …")).clicked() && let Some(p) = rfd::FileDialog::new().set_file_name("restic-backup-einstellungen.toml").add_filter("TOML", &["toml"]).save_file() {
-                    self.status = match self.cfg.export_to(&p) {
+                    self.status = match self.saved.export_to(&p) {
                         Ok(()) => format!("Exportiert nach {}.", p.display()),
                         Err(e) => format!("FEHLER: {e:#}"),
                     };
@@ -57,13 +57,18 @@ impl App {
                     self.status = match Config::import_from(&p) {
                         Ok(c) => {
                             self.cfg = c;
-                            "Importiert, aber noch nicht gespeichert. Unter „Einstellungen“ speichern und die Passwörter neu eintragen.".into()
+                            "Warnung: Importiert, aber noch nicht gespeichert. Unter „Einstellungen“ die Passwörter eintragen und speichern, danach unter „Zeitplan“ übernehmen.".into()
                         }
                         Err(e) => format!("FEHLER: {e:#}"),
                     };
                 }
             });
             ui::status(ui, &self.status);
+        });
+        ui::section(ui, "Tastenkürzel", |ui| {
+            ui::labeled(ui, "Strg+S", RichText::new("Einstellungen speichern bzw. Zeitplan übernehmen"));
+            ui::labeled(ui, "F5", RichText::new("Ansicht neu laden"));
+            ui::labeled(ui, "Strg und + / −", RichText::new("Schrift größer oder kleiner"));
         });
         ui::section(ui, "Dateien", |ui| {
             if let Ok(p) = crate::config::config_path() {

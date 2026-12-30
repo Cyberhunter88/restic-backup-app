@@ -55,6 +55,13 @@ pub fn overdue_days(now: NaiveDateTime, last_success: Option<NaiveDateTime>, war
     (warn_after_days > 0 && days >= warn_after_days as i64).then_some(days)
 }
 
+/// Soll das Fenster den letzten Erfolg als zu alt markieren? Ab der eingestellten Warnschwelle, mit Zeitplan aber nur,
+/// wenn auch ein Termin offen ist: „nur montags“ ist am Freitag nicht überfällig.
+pub fn is_overdue(now: NaiveDateTime, last_success: NaiveDateTime, cfg: &Config, scheduled: bool) -> bool {
+    overdue_days(now, Some(last_success), cfg.warn_after_days).is_some()
+        && (!scheduled || schedule::last_slot(now, &cfg.schedule_times, &cfg.schedule_days).is_ok_and(|slot| schedule::is_due(Some(last_success), slot)))
+}
+
 /// Die Meldung höchstens einmal je 24 Stunden.
 pub fn notice_allowed(last_notice: Option<NaiveDateTime>, now: NaiveDateTime) -> bool {
     last_notice.is_none_or(|t| config::from_future(t, now) || now.signed_duration_since(t).num_hours() >= 24)
@@ -95,7 +102,7 @@ fn wait_reachable(host: &str, attempts: u32, wait: std::time::Duration) -> bool 
 /// Was täte ein Zeitplan-Lauf jetzt? Für „Zeitplan prüfen“ im Fenster; startet kein Backup.
 pub fn dry_run(cfg: &Config) -> String {
     if !cfg.is_ready() {
-        return "Warnung: Nicht eingerichtet (NAS-Adresse, Freigabe und mindestens ein Quellordner sind nötig).".into();
+        return "Warnung: Nicht eingerichtet (NAS-Adresse, Freigabe und mindestens ein Ordner sind nötig).".into();
     }
     let now = chrono::Local::now().naive_local();
     match decide(now, cfg, config::read_last_success(), config::read_pause(), config::read_schedule_failures()) {
@@ -240,5 +247,21 @@ mod tests {
         assert!(notice_allowed(Some(at(4, 11, 0)), at(5, 12, 0)));
         // Uhr ging falsch: ein Zeitstempel aus der Zukunft unterdrückt die Warnung nicht
         assert!(notice_allowed(Some(at(20, 12, 0)), at(5, 12, 0)));
+    }
+
+    #[test]
+    fn weekly_schedule_is_not_overdue_midweek() {
+        let mut c = cfg();
+        c.schedule_times = vec!["08:00".into()];
+        // 2026-11-02 ist ein Montag
+        c.schedule_days = [true, false, false, false, false, false, false];
+        c.warn_after_days = 3;
+        assert!(!is_overdue(at(6, 12, 0), at(2, 8, 5), &c, true));
+        // Der nächste Montagstermin ist verpasst
+        assert!(is_overdue(at(9, 12, 0), at(2, 8, 5), &c, true));
+        // Ohne Zeitplan zählt nur die Schwelle, 0 schaltet sie ab
+        assert!(is_overdue(at(6, 12, 0), at(2, 8, 5), &c, false));
+        c.warn_after_days = 0;
+        assert!(!is_overdue(at(9, 12, 0), at(2, 8, 5), &c, true));
     }
 }

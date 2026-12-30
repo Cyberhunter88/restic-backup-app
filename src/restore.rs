@@ -222,7 +222,7 @@ mod tests {
     }
 
     fn node(path: &str, kind: &str, size: u64) -> crate::restic::Node {
-        crate::restic::Node { name: path.rsplit('/').next().unwrap().into(), path: path.into(), kind: kind.into(), size }
+        crate::restic::Node { name: path.rsplit('/').next().unwrap().into(), path: path.into(), kind: kind.into(), size, mtime: String::new() }
     }
 
     #[test]

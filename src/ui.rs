@@ -157,6 +157,34 @@ pub fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL).stroke(Stroke::NONE).min_size(egui::vec2(0.0, 30.0))
 }
 
+/// Ein/Aus-Schalter mit Beschriftung. Er zeigt `on` nur an; was ein Klick bewirkt, entscheidet der Aufrufer.
+pub fn switch(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
+    const TRACK: egui::Vec2 = egui::vec2(38.0, 20.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(14.5), pal(ui).text);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(TRACK.x + 10.0 + galley.size().x, ui.spacing().interact_size.y), Sense::click());
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
+    let p = pal(ui);
+    let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - TRACK.y / 2.0), TRACK);
+    let line = if r.has_focus() { p.accent } else if r.hovered() { p.muted } else { p.outline };
+    ui.painter().rect(track, TRACK.y / 2.0, if on { ACCENT_FILL } else { p.button }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let x = if on { track.right() - TRACK.y / 2.0 } else { track.left() + TRACK.y / 2.0 };
+    ui.painter().circle_filled(egui::pos2(x, track.center().y), 6.5, if on { Color32::WHITE } else { p.muted });
+    ui.painter().galley(egui::pos2(track.right() + 10.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    r
+}
+
+/// Beschriftung links, umbrechender Text rechts (ein `Grid` bricht nicht um, lange Texte liefen aus dem Fenster).
+pub fn labeled(ui: &mut egui::Ui, label: &str, text: RichText) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(135.0, 18.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.set_min_width(135.0);
+            ui.label(label);
+        });
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
 /// Fortschrittsbalken mit Prozentzahl.
 pub fn progress(value: f32, width: f32) -> egui::ProgressBar {
     egui::ProgressBar::new(value).show_percentage().desired_width(width).corner_radius(CornerRadius::same(4))
@@ -260,7 +288,7 @@ impl Tone {
 
 /// Bedeutung passend zum Inhalt einer Statusmeldung.
 pub fn status_tone(msg: &str) -> Tone {
-    if msg.starts_with("FEHLER") || msg.contains("falsch") || msg.contains("kein Repository") {
+    if msg.to_lowercase().starts_with("fehler") {
         Tone::Err
     } else if msg.starts_with("Warnung") {
         Tone::Warn
@@ -278,8 +306,9 @@ pub fn status(ui: &mut egui::Ui, msg: &str) {
     }
 }
 
-/// Protokoll des letzten Laufs als Satz, z. B. „Letztes Backup vor 3 Std. erfolgreich“.
-pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime) -> (String, Tone) {
+/// Protokoll des letzten Laufs als Satz, z. B. „Letztes Backup vor 3 Std. erfolgreich“. `overdue` entscheidet, ob ein
+/// erfolgreicher Lauf zu diesem Zeitpunkt schon zu alt ist.
+pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime, overdue: impl Fn(chrono::NaiveDateTime) -> bool) -> (String, Tone) {
     let head = log.lines().next().unwrap_or_default();
     let (result, mut tone) = if head.contains("ERFOLGREICH") {
         if log.lines().last().is_some_and(|l| l.contains("mit Warnungen")) { ("mit Warnungen abgeschlossen", Tone::Warn) } else { ("erfolgreich", Tone::Ok) }
@@ -288,12 +317,12 @@ pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime) -> (String, Tone
     } else {
         ("fehlgeschlagen", Tone::Err)
     };
-    match age_text(head, now) {
-        Some((age, overdue)) => {
-            if overdue && tone == Tone::Ok {
+    match run_time(head) {
+        Some(t) => {
+            if tone == Tone::Ok && overdue(t) {
                 tone = Tone::Warn;
             }
-            (format!("Letztes Backup {age} {result}"), tone)
+            (format!("Letztes Backup {} {result}", age_text(t, now)), tone)
         }
         None => (format!("Letztes Backup {result}"), tone),
     }
@@ -310,10 +339,10 @@ pub fn progress_line(files_done: u64, total_files: u64, bytes_done: u64, total_b
     let mut s = if total_bytes > 0 {
         format!("{} von {}", human_bytes(bytes_done), human_bytes(total_bytes))
     } else {
-        format!("{files_done} Dateien, {} verarbeitet", human_bytes(bytes_done))
+        format!("{} Dateien, {} verarbeitet", count(files_done), human_bytes(bytes_done))
     };
     if total_files > 0 {
-        s = format!("{files_done} von {total_files} Dateien, {s}");
+        s = format!("{} von {} Dateien, {s}", count(files_done), count(total_files));
     }
     // Erst nach ein paar Sekunden ist das Tempo aussagekräftig
     if secs_elapsed >= 5 {
@@ -346,7 +375,7 @@ pub fn crumbs(path: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Zahl von Bytes lesbar formatieren (1024er-Schritte).
+/// Zahl von Bytes lesbar formatieren (1024er-Schritte, Komma als Dezimalzeichen).
 pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
@@ -355,7 +384,7 @@ pub fn human_bytes(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[i]) }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[i]).replace('.', ",") }
 }
 
 /// ISO-Zeitstempel von restic (`2026-11-05T02:00:01.123+01:00`) als `05.11.2026 02:00`.
@@ -400,12 +429,15 @@ pub fn snapshot_matches(s: &crate::restic::Snapshot, needle: &str, folder: Optio
     needle.is_empty() || [short_time(&s.time), s.hostname.clone(), s.paths.join(", "), s.short_id.clone()].iter().any(|f| f.to_lowercase().contains(&needle))
 }
 
-/// Alter des letzten Laufs aus der Kopfzeile des Protokolls (`2026-11-05 08:39:31 – ERFOLGREICH`)
-/// als Text und Hinweis, ob er überfällig ist (älter als 2 Tage).
-pub fn age_text(head: &str, now: chrono::NaiveDateTime) -> Option<(String, bool)> {
-    let ts = chrono::NaiveDateTime::parse_from_str(head.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()?;
-    let d = now.signed_duration_since(ts);
-    let text = if d.num_minutes() < 1 {
+/// Zeitpunkt aus der Kopfzeile des Protokolls (`2026-11-05 08:39:31 – ERFOLGREICH`).
+fn run_time(head: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDateTime::parse_from_str(head.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()
+}
+
+/// Alter als Text, z. B. „vor 3 Std.“.
+pub fn age_text(t: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
+    let d = now.signed_duration_since(t);
+    if d.num_minutes() < 1 {
         "gerade eben".to_string()
     } else if d.num_hours() < 1 {
         format!("vor {} Min.", d.num_minutes())
@@ -413,8 +445,57 @@ pub fn age_text(head: &str, now: chrono::NaiveDateTime) -> Option<(String, bool)
         format!("vor {} Std.", d.num_hours())
     } else {
         format!("vor {} Tagen", d.num_days())
-    };
-    Some((text, d.num_hours() >= 48))
+    }
+}
+
+/// Alter eines Snapshots (ISO-Zeitstempel); leer, wenn er sich nicht lesen lässt.
+pub fn iso_age(iso: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso).map_or(String::new(), |t| age_text(t.with_timezone(&chrono::Local).naive_local(), now.naive_local()))
+}
+
+/// Überschrift, unter der ein Snapshot in der Liste steht: „Heute“, „Gestern“, „Letzte 7 Tage“, sonst der Monat.
+pub fn snapshot_group(iso: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike;
+    const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(iso) else { return "Ohne Datum".into() };
+    let day = t.with_timezone(&chrono::Local).date_naive();
+    match now.date_naive().signed_duration_since(day).num_days() {
+        ..=0 => "Heute".into(),
+        1 => "Gestern".into(),
+        2..=7 => "Letzte 7 Tage".into(),
+        _ => format!("{} {}", MONTHS[day.month0() as usize], day.year()),
+    }
+}
+
+/// ISO-Zeitstempel mit Wochentag: `Mi 05.11.2026 02:00`.
+pub fn day_time(iso: &str) -> String {
+    use chrono::Datelike;
+    const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+    match chrono::DateTime::parse_from_rfc3339(iso) {
+        Ok(t) => {
+            let t = t.with_timezone(&chrono::Local);
+            format!("{} {}", DAYS[t.weekday().num_days_from_monday() as usize], t.format("%d.%m.%Y %H:%M"))
+        }
+        Err(_) => short_time(iso),
+    }
+}
+
+/// Zusammenfassung eines Laufs für den Verlauf, ohne die technische Snapshot-Kennung davor.
+pub fn run_summary(s: &str) -> &str {
+    s.strip_prefix("Snapshot ").and_then(|r| r.split_once(": ")).map_or(s, |(_, rest)| rest)
+}
+
+/// Ganze Zahl mit Tausenderpunkten.
+pub fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Morgen früh um 6 Uhr (Ende der Kurz-Pause).
@@ -451,8 +532,9 @@ mod tests {
     fn bytes_lesbar() {
         assert_eq!(human_bytes(0), "0 B");
         assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1536), "1.5 KB");
-        assert_eq!(human_bytes(5 * 1024 * 1024 * 1024), "5.0 GB");
+        assert_eq!(human_bytes(1536), "1,5 KB");
+        assert_eq!(human_bytes(5 * 1024 * 1024 * 1024), "5,0 GB");
+        assert_eq!((count(7), count(999), count(48211), count(1234567)), ("7".into(), "999".into(), "48.211".into(), "1.234.567".into()));
     }
 
     #[test]
@@ -464,10 +546,11 @@ mod tests {
     #[test]
     fn alter_des_laufs() {
         let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
-        assert_eq!(age_text("2026-11-05 11:30:00 – ERFOLGREICH", now), Some(("vor 30 Min.".into(), false)));
-        assert_eq!(age_text("2026-11-04 12:00:00 – FEHLER", now), Some(("vor 24 Std.".into(), false)));
-        assert_eq!(age_text("2026-11-02 12:00:00 – ERFOLGREICH", now), Some(("vor 3 Tagen".into(), true)));
-        assert_eq!(age_text("kaputt", now), None);
+        let t = |s: &str| run_time(s).unwrap();
+        assert_eq!(age_text(t("2026-11-05 11:30:00 – ERFOLGREICH"), now), "vor 30 Min.");
+        assert_eq!(age_text(t("2026-11-04 12:00:00 – FEHLER"), now), "vor 24 Std.");
+        assert_eq!(age_text(t("2026-11-02 12:00:00 – ERFOLGREICH"), now), "vor 3 Tagen");
+        assert_eq!(run_time("kaputt"), None);
     }
 
     fn snap(time: &str, paths: &[&str]) -> crate::restic::Snapshot {
@@ -492,6 +575,19 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_gruppen_und_verlauf() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 11, 5, 12, 0, 0).unwrap();
+        let g = |days: i64| snapshot_group(&(now - chrono::Duration::days(days)).to_rfc3339(), now);
+        assert_eq!((g(0), g(1), g(7), g(8)), ("Heute".into(), "Gestern".into(), "Letzte 7 Tage".into(), "Oktober 2026".into()));
+        assert_eq!(snapshot_group("kaputt", now), "Ohne Datum");
+        assert_eq!(day_time(&now.to_rfc3339()), "Do 05.11.2026 12:00");
+        assert_eq!(iso_age(&(now - chrono::Duration::hours(3)).to_rfc3339(), now), "vor 3 Std.");
+        assert_eq!(run_summary("Snapshot 01ab34cd: 11 neue Dateien, 2,0 KB hinzugefügt"), "11 neue Dateien, 2,0 KB hinzugefügt");
+        assert_eq!(run_summary("FEHLER: a: b"), "FEHLER: a: b");
+    }
+
+    #[test]
     fn pause_bis_morgen() {
         let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(22, 30, 0).unwrap();
         assert_eq!(tomorrow_morning(now), chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap().and_hms_opt(6, 0, 0).unwrap());
@@ -500,6 +596,8 @@ mod tests {
     #[test]
     fn statusarten() {
         assert_eq!(status_tone("FEHLER: x"), Tone::Err);
+        assert_eq!(status_tone("Fehler beim Zugriff: x"), Tone::Err);
+        assert_eq!(status_tone("Warnung: x"), Tone::Warn);
         assert_eq!(status_tone("Gespeichert."), Tone::Ok);
         assert_eq!(status_tone("Suche …"), Tone::Neutral);
         assert_eq!(status_tone("Abgebrochen."), Tone::Neutral);
@@ -517,7 +615,7 @@ mod tests {
     #[test]
     fn letzter_lauf_als_satz() {
         let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
-        let s = |l: &str| last_run_sentence(l, now);
+        let s = |l: &str| last_run_sentence(l, now, |t| now.signed_duration_since(t).num_days() >= 3);
         assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup abgeschlossen."), ("Letztes Backup vor 3 Std. erfolgreich".into(), Tone::Ok));
         assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup mit Warnungen abgeschlossen.").1, Tone::Warn);
         assert_eq!(s("2026-11-01 09:00:00 – ERFOLGREICH").1, Tone::Warn);
@@ -531,12 +629,12 @@ mod tests {
         assert_eq!(retention_text(keep(0, 0, 6, 2)), "6 Monate, 2 Jahre");
         assert_eq!(retention_text(keep(0, 0, 0, 0)), "keine Regel");
         // Ohne Vorabzählung: Menge und Tempo (erst ab 5 s)
-        assert_eq!(progress_line(10, 0, 4096, 0, 2, 0), "10 Dateien, 4.0 KB verarbeitet");
-        assert_eq!(progress_line(10, 0, 10 * 1024 * 1024, 0, 10, 0), "10 Dateien, 10.0 MB verarbeitet · 1.0 MB/s");
+        assert_eq!(progress_line(10, 0, 4096, 0, 2, 0), "10 Dateien, 4,0 KB verarbeitet");
+        assert_eq!(progress_line(10, 0, 10 * 1024 * 1024, 0, 10, 0), "10 Dateien, 10,0 MB verarbeitet · 1,0 MB/s");
         // Mit Vorabzählung: auch Gesamtmenge und Restzeit
-        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 90), "5 von 20 Dateien, 1.0 KB von 4.0 KB · noch ca. 2 min");
-        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 3720), "5 von 20 Dateien, 1.0 KB von 4.0 KB · noch ca. 1 h 2 min");
-        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 30), "5 von 20 Dateien, 1.0 KB von 4.0 KB · gleich fertig");
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 90), "5 von 20 Dateien, 1,0 KB von 4,0 KB · noch ca. 2 min");
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 3720), "5 von 20 Dateien, 1,0 KB von 4,0 KB · noch ca. 1 h 2 min");
+        assert_eq!(progress_line(5, 20, 1024, 4096, 0, 30), "5 von 20 Dateien, 1,0 KB von 4,0 KB · gleich fertig");
         assert_eq!(crumbs("/"), [("/".to_string(), "/".to_string())]);
         assert_eq!(crumbs("/home/a").last().unwrap(), &("a".to_string(), "/home/a".to_string()));
     }

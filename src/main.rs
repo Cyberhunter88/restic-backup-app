@@ -15,6 +15,7 @@ mod smb;
 mod tray;
 mod ui;
 mod update;
+mod versions;
 
 use clap::Parser;
 
@@ -167,7 +168,7 @@ fn main() -> anyhow::Result<()> {
         Err(_) => None,
     };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).ok();
-    let mut viewport = eframe::egui::ViewportBuilder::default().with_app_id("restic-backup-app").with_inner_size([960.0, 680.0]).with_min_inner_size([760.0, 520.0]);
+    let mut viewport = eframe::egui::ViewportBuilder::default().with_app_id("restic-backup-app").with_inner_size(config::read_window_size().unwrap_or([960.0, 680.0])).with_min_inner_size([760.0, 520.0]);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

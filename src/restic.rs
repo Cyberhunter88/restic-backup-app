@@ -32,6 +32,9 @@ pub struct Node {
     pub kind: String,
     #[serde(default)]
     pub size: u64,
+    /// Änderungsdatum (ISO), leer = unbekannt
+    #[serde(default)]
+    pub mtime: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,10 +260,24 @@ pub fn find_pattern(term: &str) -> String {
     if t.contains('*') || t.contains('?') { t.to_string() } else { format!("*{t}*") }
 }
 
-/// Ausgabe von `restic find --json`: Treffer aller Snapshots als `Node`s (Name = letzter Pfadteil), höchstens `limit`.
-pub fn parse_find(output: &str, limit: usize) -> Vec<Node> {
+/// Enthält der Suchbegriff genug, um danach zu suchen? Ein bloßes `*` träfe jede Datei in jedem Snapshot.
+pub fn find_term_ok(term: &str) -> bool {
+    term.trim().chars().filter(|c| !matches!(c, '*' | '?')).count() >= 2
+}
+
+/// Treffer der Dateisuche in einem Snapshot.
+#[derive(Debug, Clone)]
+pub struct FindGroup {
+    pub snapshot: String,
+    pub matches: Vec<Node>,
+}
+
+/// Ausgabe von `restic find --json`: Treffer je Snapshot als `Node`s (Name = letzter Pfadteil).
+pub fn parse_find_groups(output: &str) -> Vec<FindGroup> {
     #[derive(Deserialize)]
     struct Group {
+        #[serde(default)]
+        snapshot: String,
         #[serde(default)]
         matches: Vec<Hit>,
     }
@@ -271,14 +288,22 @@ pub fn parse_find(output: &str, limit: usize) -> Vec<Node> {
         kind: String,
         #[serde(default)]
         size: u64,
+        #[serde(default)]
+        mtime: String,
     }
     let groups: Vec<Group> = serde_json::from_str(output).unwrap_or_default();
     groups
         .into_iter()
-        .flat_map(|g| g.matches)
-        .take(limit)
-        .map(|h| Node { name: h.path.rsplit('/').next().unwrap_or(&h.path).to_string(), path: h.path, kind: h.kind, size: h.size })
+        .map(|g| FindGroup {
+            snapshot: g.snapshot,
+            matches: g.matches.into_iter().map(|h| Node { name: h.path.rsplit('/').next().unwrap_or(&h.path).to_string(), path: h.path, kind: h.kind, size: h.size, mtime: h.mtime }).collect(),
+        })
         .collect()
+}
+
+/// Treffer aller Gruppen hintereinander, höchstens `limit`.
+pub fn parse_find(output: &str, limit: usize) -> Vec<Node> {
+    parse_find_groups(output).into_iter().flat_map(|g| g.matches).take(limit).collect()
 }
 
 /// Optionen, die bestimmen, was ins Backup kommt.
@@ -564,8 +589,13 @@ impl Restic {
         Ok(serde_json::from_str(&out)?)
     }
 
-    pub fn ls(&self, snapshot: &str, dir: &str) -> Result<Vec<Node>> {
-        let out = self.run(&["ls".into(), "--json".into(), NO_LOCK.into(), snapshot.into(), dir.into()])?;
+    /// Wie `snapshots`, aber abbrechbar (für das Fenster).
+    pub fn snapshots_cancellable(&self, cancel: &AtomicBool) -> Result<Vec<Snapshot>> {
+        Ok(serde_json::from_str(&self.run_cancellable(&Self::s(&["snapshots", "--json", NO_LOCK]), cancel)?)?)
+    }
+
+    pub fn ls(&self, snapshot: &str, dir: &str, cancel: &AtomicBool) -> Result<Vec<Node>> {
+        let out = self.run_cancellable(&["ls".into(), "--json".into(), NO_LOCK.into(), snapshot.into(), dir.into()], cancel)?;
         Ok(parse_ls(&out))
     }
 
@@ -573,6 +603,12 @@ impl Restic {
     pub fn find(&self, snapshot: &str, term: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Node>> {
         let out = self.run_cancellable(&["find".into(), "--json".into(), NO_LOCK.into(), "--ignore-case".into(), "--snapshot".into(), snapshot.into(), "--".into(), find_pattern(term)], cancel)?;
         Ok(parse_find(&out, limit))
+    }
+
+    /// Wie `find`, aber über alle Snapshots.
+    pub fn find_all(&self, term: &str, cancel: &AtomicBool) -> Result<Vec<FindGroup>> {
+        let out = self.run_cancellable(&["find".into(), "--json".into(), NO_LOCK.into(), "--ignore-case".into(), "--".into(), find_pattern(term)], cancel)?;
+        Ok(parse_find_groups(&out))
     }
 
     /// Stellt wieder her; `on_progress` bekommt den Fortschritt (0.0 bis 1.0), sofern restic ihn meldet (ab 0.17).
@@ -676,8 +712,8 @@ impl Restic {
         parse_stats(&out).context("Unerwartete Ausgabe von restic stats")
     }
 
-    pub fn diff(&self, a: &str, b: &str) -> Result<Vec<DiffEntry>> {
-        Ok(parse_diff(&self.run(&["diff".into(), "--json".into(), NO_LOCK.into(), a.into(), b.into()])?))
+    pub fn diff(&self, a: &str, b: &str, cancel: &AtomicBool) -> Result<Vec<DiffEntry>> {
+        Ok(parse_diff(&self.run_cancellable(&["diff".into(), "--json".into(), NO_LOCK.into(), a.into(), b.into()], cancel)?))
     }
 
     /// Prüft die Struktur und liest einen Teil der Daten (`--read-data-subset=N%`); abbrechbar.
@@ -842,6 +878,8 @@ kein json
         assert!(parse_find("kein json", 5).is_empty());
         assert_eq!(find_pattern("  foto "), "*foto*");
         assert_eq!(find_pattern("*.pdf"), "*.pdf");
+        assert_eq!(parse_find_groups(o)[1].snapshot, "abc");
+        assert!(find_term_ok("*.pdf") && !find_term_ok(" * ") && !find_term_ok("?a*"));
     }
 
     #[test]
@@ -919,9 +957,14 @@ kein json
         let result = (|| -> Result<()> {
             let snaps = r.snapshots()?;
             assert_eq!(snaps.len(), 2);
-            assert!(!r.ls(&snaps[0].id, "/")?.is_empty());
+            assert!(!r.ls(&snaps[0].id, "/", &no_cancel)?.is_empty());
             assert_eq!(r.find(&snaps[0].id, "a.txt", 10, &no_cancel)?.len(), 1);
-            r.diff(&snaps[0].id, &snaps[1].id)?;
+            r.diff(&snaps[0].id, &snaps[1].id, &no_cancel)?;
+            // Suche über alle Snapshots: je Snapshot eine Gruppe, mit Änderungsdatum
+            let groups = r.find_all("a.txt", &no_cancel)?;
+            assert_eq!(groups.len(), 2);
+            assert!(groups.iter().all(|g| snaps.iter().any(|s| s.id == g.snapshot) && !g.matches[0].mtime.is_empty()));
+            assert_eq!(r.snapshots_cancellable(&no_cancel)?.len(), snaps.len());
             r.stats(&no_cancel)?;
             // Auch der Zugriffstest vor jedem Backup: Er scheiterte sonst, während ein anderer Rechner aufräumt
             assert_eq!(r.probe(), RepoState::Ok);

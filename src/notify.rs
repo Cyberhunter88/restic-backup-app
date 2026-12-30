@@ -58,6 +58,14 @@ pub fn backup_overdue(days: i64) {
     show(&title, &body);
 }
 
+/// Meldung nach einer Wiederherstellung, wenn das Fenster nicht im Vordergrund ist (sie dauert oft lange).
+pub fn restore_finished(error: Option<&str>) {
+    match error {
+        None => show("Wiederherstellung abgeschlossen", "Die Dateien sind zurück."),
+        Some(e) => show("Wiederherstellung fehlgeschlagen", &e.lines().next().unwrap_or(e).chars().take(200).collect::<String>()),
+    }
+}
+
 /// Sendet die Benachrichtigung nach einem Lauf.
 pub fn backup_finished(warnings: bool, error: Option<&str>, on_success: bool) {
     if let Some((title, body)) = message(warnings, error, on_success) {

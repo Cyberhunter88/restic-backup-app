@@ -4,11 +4,12 @@ Desktop-App für [restic](https://restic.net)-Backups auf ein NAS (SMB-Freigabe)
 
 ## Funktionen
 - Backup auf SMB-Freigabe (Windows: UNC-Pfad, Linux: `mount.cifs`)
-- Bestehende restic-Repos weiterverwenden oder neue anlegen
+- Geführte Einrichtung mit Verbindungstest, bestehende restic-Repos weiterverwenden oder neue anlegen
 - Ausschlüsse: Muster, `CACHEDIR.TAG`, Markerdateien (`.nobackup`), Größenlimit
 - Zeitplan mit mehreren Uhrzeiten pro Tag und Wochentagen (Windows: Aufgabenplanung, Linux: systemd-User-Timer), Verlauf der letzten Läufe
-- Snapshots durchsuchen, Dateien oder ganze Snapshots wiederherstellen: in einen Zielordner oder am Originalort, mit Fortschritt, Abbrechen und Wahl, was mit vorhandenen Dateien geschieht (Originalort und diese Wahl brauchen restic ab 0.17)
-- Snapshots unter Linux als Ordner im Dateimanager öffnen (`restic mount`, braucht FUSE)
+- Eine Datei über alle Sicherungsstände (Snapshots) suchen und jede ihrer Versionen zurückholen
+- Sicherungsstände durchsuchen und vergleichen, auch während ein Backup läuft; Dateien oder ganze Stände wiederherstellen: in einen Zielordner oder am Originalort, mit Fortschritt, Abbrechen und Wahl, was mit vorhandenen Dateien geschieht (Originalort und diese Wahl brauchen restic ab 0.17)
+- Sicherungsstände unter Linux als Ordner im Dateimanager öffnen (`restic mount`, braucht FUSE)
 - Probe-Wiederherstellung: zufällige Dateien zurückholen und prüfen, von Hand oder automatisch mit der regelmäßigen Repository-Prüfung
 - Warnung, wenn der freie Platz auf dem NAS unter eine einstellbare Schwelle fällt
 - Aufbewahrungsregeln (täglich/wöchentlich/monatlich/jährlich) mit automatischem `forget --prune`
@@ -38,16 +39,18 @@ Das Skript holt die Build-Abhängigkeiten, baut ein pacman-Paket (`restic`, `cif
 
 ## Update
 - **Arch:** `packaging/arch/install.sh` im geklonten Repo.
-- In der App: Tab **Info → Nach Updates suchen** (beim Start einmal täglich automatisch) meldet neue Versionen; **Neue Versionen ansehen** öffnet die Releases-Seite. Nach einem Update den Zeitplan einmal neu aktivieren.
+- In der App: Tab **Info → Nach Updates suchen** (beim Start einmal täglich automatisch) meldet neue Versionen; **Neue Versionen ansehen** öffnet die Releases-Seite. Den Zeitplan erneuert die App nach einem Update beim nächsten Start selbst.
 - **Windows:** neues Setup einfach über die alte Installation starten. Einstellungen und Passwörter bleiben erhalten.
 - **Debian/Ubuntu:** neue `.deb` mit `sudo apt install ./restic-backup-app_*.deb` installieren.
 - **AppImage:** neue Datei herunterladen und die alte ersetzen.
 
 ## Einrichtung
-1. **Einstellungen:** NAS-Host, Freigabe, Unterordner des Repos, SMB-Benutzer/-Passwort, Repo-Passwort und Quellordner eintragen, speichern.
-2. **Bestehendes Repo nutzen:** Unterordner auf das vorhandene Repo setzen, Repo-Passwort eintragen und **Repo prüfen** klicken. Ein neues Repo wird nur angelegt, wenn „Neues Repo anlegen“ aktiviert ist.
-3. **Ausschlüsse:** Muster wie `*.tmp` oder `node_modules`; „Übliche Ausschlüsse“ fügt eine Vorlage hinzu.
-4. **Zeitplan:** Uhrzeiten (z. B. „Alle 6 Stunden“) und Wochentage wählen, dann „Zeitplan aktivieren“. Unter Linux fragt die App dabei einmalig nach dem Benutzer-Passwort und trägt die Freigabe in `/etc/fstab` ein; danach wird ohne Rückfrage eingebunden, auch bei geplanten Läufen.
+Beim ersten Start führt **Backup → Einrichtung starten** durch alles: NAS-Zugang (mit Verbindungstest), neues oder vorhandenes Repo, Ordner, Zeitplan und erstes Backup. Unter Linux fragt die App dabei einmalig nach dem Benutzer-Passwort und trägt die Freigabe in `/etc/fstab` ein; danach wird ohne Rückfrage eingebunden, auch bei geplanten Läufen.
+
+Von Hand bzw. später ändern:
+1. **Einstellungen:** Ordner, NAS-Adresse, Freigabe, Benutzer und Passwort, Unterordner und Passwort des Repos. **Verbindung prüfen** testet die Angaben schon vor dem Speichern. Ein neues Repo wird nur angelegt, wenn „Neues Repository anlegen“ angehakt ist.
+2. **Ausschlüsse:** Muster wie `*.tmp` oder `node_modules`; „Übliche Ausschlüsse“ fügt eine Vorlage hinzu.
+3. **Zeitplan:** Schalter „Automatisch sichern“ einschalten, Uhrzeiten (z. B. „Alle 6 Stunden“) und Wochentage wählen und „Übernehmen“.
 
 Das Ergebnis des letzten Laufs steht im Backup-Tab (`last-run.log` im Datenverzeichnis der App).
 

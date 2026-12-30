@@ -481,6 +481,24 @@ pub fn write_config_notice() {
     write_ts("last-config-notice.txt", now());
 }
 
+/// Zuletzt benutzte Fenstergröße (Punkte); unsinnige Werte werden ignoriert.
+pub fn read_window_size() -> Option<[f32; 2]> {
+    parse_window_size(&std::fs::read_to_string(data_dir().ok()?.join("window.txt")).ok()?)
+}
+
+fn parse_window_size(text: &str) -> Option<[f32; 2]> {
+    let (w, h) = text.trim().split_once('x')?;
+    let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+    ((760.0..=8000.0).contains(&w) && (520.0..=8000.0).contains(&h)).then_some([w, h])
+}
+
+pub fn write_window_size(w: f32, h: f32) {
+    if let Ok(d) = data_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = write_atomic(&d.join("window.txt"), &format!("{w:.0}x{h:.0}\n"));
+    }
+}
+
 /// Wann zuletzt nach einer neuen Version gesucht wurde.
 pub fn read_update_check() -> Option<chrono::NaiveDateTime> {
     read_ts("update-check.txt")
@@ -793,6 +811,29 @@ impl Config {
         Ok(())
     }
 
+    /// Dieselben Einstellungen, aber mit dem Zeitplan (Uhrzeiten, Tage, Laptop, Überfällig-Warnung) aus `other`.
+    /// Die Tabs „Einstellungen“ und „Zeitplan“ speichern je nur ihren Teil.
+    pub fn with_schedule_of(&self, other: &Config) -> Config {
+        Config {
+            schedule_times: other.schedule_times.clone(),
+            schedule_days: other.schedule_days,
+            only_on_ac: other.only_on_ac,
+            wake_to_run: other.wake_to_run,
+            warn_after_days: other.warn_after_days,
+            ..self.clone()
+        }
+    }
+
+    /// Stimmt der Zeitplan-Teil überein?
+    pub fn same_schedule(&self, other: &Config) -> bool {
+        self.with_schedule_of(other) == *self
+    }
+
+    /// Stimmt alles außer dem Zeitplan überein?
+    pub fn same_settings(&self, other: &Config) -> bool {
+        self.with_schedule_of(other) == *other
+    }
+
     /// Die Aufbewahrungsregeln für `forget`.
     pub fn retention(&self) -> crate::restic::Retention {
         crate::restic::Retention { daily: self.keep_daily, weekly: self.keep_weekly, monthly: self.keep_monthly, yearly: self.keep_yearly }
@@ -806,6 +847,31 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_and_settings_are_saved_separately() {
+        let saved = Config::default();
+        let mut cfg = saved.clone();
+        assert!(cfg.same_schedule(&saved) && cfg.same_settings(&saved));
+        cfg.schedule_times = vec!["12:00".into()];
+        cfg.warn_after_days = 9;
+        assert!(!cfg.same_schedule(&saved) && cfg.same_settings(&saved));
+        cfg.host = "nas".into();
+        assert!(!cfg.same_settings(&saved));
+        // Nur die Einstellungen übernehmen: der Zeitplan bleibt beim gespeicherten Stand, und umgekehrt
+        let settings = cfg.with_schedule_of(&saved);
+        assert!(settings.host == "nas" && settings.schedule_times == saved.schedule_times && settings.warn_after_days == saved.warn_after_days);
+        let schedule = saved.with_schedule_of(&cfg);
+        assert!(schedule.host.is_empty() && schedule.schedule_times == cfg.schedule_times && schedule.warn_after_days == 9);
+    }
+
+    #[test]
+    fn window_size_is_checked() {
+        assert_eq!(parse_window_size("960x680\n"), Some([960.0, 680.0]));
+        for bad in ["", "960", "10x10", "NaNx680", "99999x680"] {
+            assert_eq!(parse_window_size(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn theme_is_optional_and_roundtrips() {
