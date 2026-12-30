@@ -2,6 +2,30 @@
 
 ## [Unveröffentlicht]
 
+### Neu
+- Geführte Einrichtung in fünf Schritten: NAS (mit Verbindungstest), Repository (neu oder vorhanden, wird geprüft), Ordner, Zeitplan, erstes Backup. Sie erscheint im Tab „Backup“, solange nichts eingerichtet ist; von Hand geht es weiterhin über „Einstellungen“.
+- Wiederherstellen → „Datei suchen“: sucht über alle Sicherungsstände und zeigt zu jeder Datei alle Versionen mit Änderungsdatum und Größe, jede einzeln wiederherstellbar.
+- Während eines Backups lassen sich Sicherungsstände ansehen, durchsuchen und vergleichen, und Einstellungen lassen sich bearbeiten (Speichern geht danach). Lesen ist abbrechbar.
+- Mit „Älter“ und „Neuer“ durch die Stände blättern; der geöffnete Ordner bleibt dabei stehen.
+- Frühere Läufe lassen sich anklicken und zeigen dann den vollen Text.
+- Desktop-Meldung am Ende einer Wiederherstellung, wenn das Fenster nicht im Vordergrund ist.
+- Strg+S speichert, F5 lädt neu; die Fenstergröße bleibt erhalten.
+
+### Geändert
+- Der Zeitplan hat einen Schalter „Automatisch sichern“ statt „Zeitplan aktivieren/entfernen“. Geänderte Zeiten gelten mit „Übernehmen“. Einstellungen und Zeitplan werden getrennt gespeichert, ein Punkt in der Seitenleiste zeigt offene Änderungen.
+- „Backup starten“ und Wiederherstellen benutzen immer die gespeicherten Einstellungen, wie der Zeitplan.
+- Der Tab „Snapshots“ heißt „Wiederherstellen“, Snapshots heißen in der Oberfläche „Sicherungsstände“. Die Liste ist nach Zeiträumen gegliedert (Heute, Gestern, …); Rechner und Ordner stehen nur noch in den Zeilen, wenn sie sich unterscheiden.
+- Dateien zeigen ihr Änderungsdatum; Größen stehen mit Komma („1,5 GB“).
+- Schnellauswahl „1× täglich“ steht auf 12:00, weil ein PC nachts meist aus ist. Bestehende Zeitpläne ändern sich nicht.
+
+### Behoben
+- Die Prüfung des Repositorys benutzte immer die gespeicherten Passwörter, auch wenn gerade neue eingetippt waren.
+- Der Zeitplan stand auf „Aktiv“, obwohl geplante Backups scheitern mussten (z. B. Freigabe unter Linux nicht eingerichtet). Jetzt steht dort und im Tab „Backup“ eine Warnung mit dem Grund.
+- Wurde der Tab „Snapshots“ zum ersten Mal während eines Backups geöffnet, blieb er bei „Wird geladen …“ und behauptete danach, es gebe keine Snapshots.
+- Einige Fehlermeldungen erschienen in Grün.
+- „Letztes Backup“ wurde nach zwei Tagen gelb, auch wenn der Zeitplan nur wöchentlich sichert.
+- In schmalen Fenstern verdeckten Knöpfe „Vergleichen“, und lange Texte in der Zeitplan-Diagnose liefen aus dem Fenster.
+
 ## [0.5.1]
 
 ### Behoben
