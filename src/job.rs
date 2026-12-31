@@ -403,7 +403,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
             outcome.warnings = true;
             return Ok(outcome);
         }
-        let prune = crate::config::prune_due(crate::config::read_last_prune().as_ref(), chrono::Local::now().naive_local());
+        let prune = crate::config::prune_due(crate::config::read_last_prune().as_ref(), crate::clock::now());
         // Eine verwaiste Sperre (z. B. nach hartem Beenden eines früheren Laufs) würde das Aufräumen blockieren.
         // `unlock` ohne `--remove-all` entfernt nur veraltete Sperren; wir halten selbst die RunLock, es läuft also
         // kein anderer Lauf auf diesem Rechner.
@@ -433,7 +433,7 @@ pub fn run_backup(cfg: &Config, keep_mounted: bool, cancel: &AtomicBool, mut log
             outcome.warnings = true;
         }
         // Regelmäßige Teilprüfung nur im Zeitplan-Lauf; ein Fehler dort ist eine Warnung, kein Backup-Fehler
-        if !keep_mounted && crate::config::check_due(crate::config::read_last_check().as_ref(), cfg.check_interval_days, chrono::Local::now().naive_local()) {
+        if !keep_mounted && crate::config::check_due(crate::config::read_last_check().as_ref(), cfg.check_interval_days, crate::clock::now()) {
             log(format!("Prüfe Repository ({} % der Daten) …", cfg.check_subset_percent));
             match r.check_subset(cfg.check_subset_percent, cancel) {
                 Ok(()) => {

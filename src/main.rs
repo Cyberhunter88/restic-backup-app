@@ -3,6 +3,7 @@
 
 mod app;
 mod autostart;
+mod clock;
 mod config;
 mod job;
 mod notify;
@@ -63,7 +64,7 @@ fn run_headless(scheduled: bool) -> anyhow::Result<()> {
     // Zuletzt gemeldeter ganzer Prozentwert
     let last_percent = std::cell::Cell::new(-1i64);
     let last_detail = std::cell::Cell::new(None);
-    let status = std::cell::RefCell::new(config::RunStatus { started: Some(chrono::Local::now().naive_local()), ..Default::default() });
+    let status = std::cell::RefCell::new(config::RunStatus { started: Some(crate::clock::now()), ..Default::default() });
     let result = job::run_backup(
         &cfg,
         false,

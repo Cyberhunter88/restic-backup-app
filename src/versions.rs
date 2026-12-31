@@ -24,7 +24,7 @@ pub struct FileHistory {
 }
 
 fn timestamp(iso: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(iso).map_or(i64::MIN, |t| t.timestamp_millis())
+    crate::clock::parse_iso(iso).map_or(i64::MIN, |t| t.timestamp().as_millisecond())
 }
 
 /// Treffer je Datei zusammenfassen. Derselbe Pfad auf zwei Rechnern sind zwei Dateien. Unveränderte Dateien

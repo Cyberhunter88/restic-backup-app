@@ -212,8 +212,8 @@ struct ScheduleDiag {
     activated: bool,
     check: String,
     log: Vec<(String, String)>,
-    last_success: Option<chrono::NaiveDateTime>,
-    failures: Option<(u32, chrono::NaiveDateTime)>,
+    last_success: Option<crate::clock::DateTime>,
+    failures: Option<(u32, crate::clock::DateTime)>,
     /// Können geplante Läufe die Freigabe ohne Rückfrage einbinden (Linux: fstab-Eintrag)?
     mount_ready: bool,
     new_time: String,
@@ -282,7 +282,7 @@ pub struct App {
     overview_msg: String,
     last_check: Option<crate::config::LastCheck>,
     /// Zeitplan pausiert bis (einmal geladen statt bei jedem Frame von der Platte)
-    pause_until: Option<chrono::NaiveDateTime>,
+    pause_until: Option<crate::clock::DateTime>,
     /// Neuere Version auf GitHub (Tag ohne `v`)
     new_version: Option<String>,
     update_msg: String,
@@ -381,7 +381,7 @@ impl App {
             });
         }
         // Höchstens einmal täglich nach einer neuen Version suchen
-        let due = crate::config::read_update_check().is_none_or(|t| chrono::Local::now().naive_local().signed_duration_since(t).num_hours() >= 24);
+        let due = crate::config::read_update_check().is_none_or(|t| crate::clock::now().duration_since(t).as_hours() >= 24);
         if app.cfg.check_updates && due {
             app.check_update(ctx, false);
         }
@@ -406,7 +406,7 @@ impl App {
                 }
                 TrayCmd::Backup if !self.busy && self.external_run.is_none() && self.saved.is_ready() => self.start_backup(ctx),
                 TrayCmd::Backup => {}
-                TrayCmd::Pause => self.set_pause(Some(ui::tomorrow_morning(chrono::Local::now().naive_local()))),
+                TrayCmd::Pause => self.set_pause(Some(ui::tomorrow_morning(crate::clock::now()))),
                 TrayCmd::Resume => self.set_pause(None),
                 TrayCmd::Quit => self.quit(ctx),
             }
@@ -494,19 +494,19 @@ impl App {
         }
         self.overdue_checked = std::time::Instant::now();
         if self.cfg_error.is_none() && !self.busy && self.external_run.is_none() && self.active_pause().is_none() && schedule::activated_at().is_some() {
-            crate::scheduled::warn_if_overdue(chrono::Local::now().naive_local(), &self.saved);
+            crate::scheduled::warn_if_overdue(crate::clock::now(), &self.saved);
         }
     }
 
     /// Pause des Zeitplans setzen (`None` = fortsetzen) und anzeigen.
-    fn set_pause(&mut self, until: Option<chrono::NaiveDateTime>) {
+    fn set_pause(&mut self, until: Option<crate::clock::DateTime>) {
         crate::config::write_pause(until);
         self.pause_until = until;
     }
 
     /// Aktive Pause (abgelaufene wird ignoriert).
-    fn active_pause(&self) -> Option<chrono::NaiveDateTime> {
-        self.pause_until.filter(|u| crate::config::pause_active(Some(*u), chrono::Local::now().naive_local()))
+    fn active_pause(&self) -> Option<crate::clock::DateTime> {
+        self.pause_until.filter(|u| crate::config::pause_active(Some(*u), crate::clock::now()))
     }
 
     /// Sucht im Hintergrund nach einer neuen Version (ohne `busy` zu setzen).

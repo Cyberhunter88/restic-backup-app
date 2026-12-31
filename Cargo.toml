@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1.0.104"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1.1.1"
 clap = { version = "4.6.7", features = ["derive"] }
 directories = "6.0.0"
 # OpenGL (glow) statt wgpu: schnellerer Start, weniger Speicher, kleinere Datei; die Oberfläche braucht kein Vulkan
