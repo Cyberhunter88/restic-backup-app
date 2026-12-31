@@ -2,6 +2,8 @@
 
 ## [Unveröffentlicht]
 
+## [0.6.1]
+
 ### Geändert
 - Abhängigkeiten aktualisiert (u. a. `eframe` 0.38, `gtk` 0.19, `tray-icon` 0.29, `rfd` 0.18, Schlüsselbund-Anbindung mit `zbus` 6). Das beseitigt die Audit-Hinweise zu `glib` (RUSTSEC-2024-0429), `proc-macro-error` und dem zurückgezogenen `field-offset`. Gespeicherte Passwörter bleiben gültig.
 - Datum und Uhrzeit über `jiff` statt des nicht mehr gepflegten `chrono` (RUSTSEC-2026-0543); Dateiformate und Anzeige bleiben gleich.
