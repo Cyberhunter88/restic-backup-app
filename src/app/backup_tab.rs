@@ -108,7 +108,7 @@ impl App {
         // Backup in einem anderen Prozess (Zeitplan): anzeigen und abbrechen lassen
         if let Some(run) = self.external_run.clone() {
             let title = match run.started {
-                Some(t) => format!("Zeitplan-Backup läuft seit {}", t.format("%H:%M")),
+                Some(t) => format!("Zeitplan-Backup läuft seit {}", t.strftime("%H:%M")),
                 None => "Zeitplan-Backup läuft".to_string(),
             };
             ui.label(RichText::new(title).size(17.0));
@@ -132,7 +132,7 @@ impl App {
             return;
         }
 
-        let now = chrono::Local::now().naive_local();
+        let now = crate::clock::now();
         let (text, tone) = self.last_run.as_deref().map_or(("Noch kein Backup gelaufen".to_string(), Tone::Neutral), |l| ui::last_run_sentence(l, now, |t| crate::scheduled::is_overdue(now, t, &self.saved, self.sched.activated)));
         ui.horizontal_wrapped(|ui| {
             let color = if tone == Tone::Ok { pal(ui).text } else { tone.color(ui) };
@@ -143,11 +143,11 @@ impl App {
             ui.label(reason);
         }
         if let Some(until) = self.active_pause() {
-            ui.label(RichText::new(format!("Zeitplan pausiert bis {}", until.format("%d.%m. %H:%M"))).color(pal(ui).warn));
+            ui.label(RichText::new(format!("Zeitplan pausiert bis {}", until.strftime("%d.%m. %H:%M"))).color(pal(ui).warn));
         } else if !self.sched.activated {
             ui::hint(ui, "Kein Zeitplan eingerichtet, Backups laufen nur von Hand.");
         } else if let Ok(Some(t)) = schedule::next_slot(now, &self.saved.schedule_times, &self.saved.schedule_days) {
-            ui::hint(ui, &format!("Nächster Termin: {}", t.format("%d.%m. um %H:%M")));
+            ui::hint(ui, &format!("Nächster Termin: {}", t.strftime("%d.%m. um %H:%M")));
         }
         ui.add_space(5.0);
         if ui.add_enabled(!self.busy, ui::primary("Backup starten")).on_disabled_hover_text("Geht, sobald die laufende Aufgabe fertig ist.").clicked() {
@@ -203,10 +203,10 @@ impl App {
                     });
                     ui::status(ui, &self.overview_msg);
                 });
-                let due = crate::config::check_due(self.last_check.as_ref(), self.saved.check_interval_days, chrono::Local::now().naive_local());
+                let due = crate::config::check_due(self.last_check.as_ref(), self.saved.check_interval_days, crate::clock::now());
                 match &self.last_check {
                     Some(c) => fact(ui, "Letzte Prüfung", |ui| {
-                        let text = RichText::new(format!("{}{}", c.time.format("%d.%m.%Y %H:%M"), if c.ok { "" } else { ", fehlgeschlagen" }));
+                        let text = RichText::new(format!("{}{}", c.time.strftime("%d.%m.%Y %H:%M"), if c.ok { "" } else { ", fehlgeschlagen" }));
                         ui.label(if !c.ok { text.color(pal(ui).err) } else if due { text.color(pal(ui).warn) } else { text });
                     }),
                     None if self.saved.check_interval_days > 0 => fact(ui, "Letzte Prüfung", |ui| ui::hint(ui, "noch keine, läuft automatisch mit dem Zeitplan")),

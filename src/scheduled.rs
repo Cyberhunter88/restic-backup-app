@@ -6,14 +6,14 @@
 use crate::config::{self, Config};
 use crate::schedule;
 use anyhow::Result;
-use chrono::NaiveDateTime;
+use crate::clock::DateTime;
 
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     Run,
     Skip(&'static str),
     /// Nach einem Fehlschlag: frühestens zu diesem Zeitpunkt neu versuchen
-    Wait(NaiveDateTime),
+    Wait(DateTime),
 }
 
 /// Wartezeit in Minuten nach dem `count`-ten Fehlschlag in Folge. Kurze Störungen (Netz nach dem Aufwachen noch
@@ -31,7 +31,7 @@ pub fn retry_delay_minutes(count: u32) -> i64 {
 
 /// Reine Entscheidung ohne Seiteneffekte: Pause, Fälligkeit, Wartezeit nach Fehler.
 /// `failures`: fehlgeschlagene Zeitplan-Läufe in Folge und Zeitpunkt des letzten.
-pub fn decide(now: NaiveDateTime, cfg: &Config, last_success: Option<NaiveDateTime>, pause: Option<NaiveDateTime>, failures: Option<(u32, NaiveDateTime)>) -> Result<Decision> {
+pub fn decide(now: DateTime, cfg: &Config, last_success: Option<DateTime>, pause: Option<DateTime>, failures: Option<(u32, DateTime)>) -> Result<Decision> {
     if config::pause_active(pause, now) {
         return Ok(Decision::Skip("Zeitplan ist pausiert"));
     }
@@ -41,7 +41,7 @@ pub fn decide(now: NaiveDateTime, cfg: &Config, last_success: Option<NaiveDateTi
     }
     // Nur ein Fehler nach dem fälligen Termin zählt (ein älterer betraf einen früheren Termin)
     if let Some((count, failed)) = failures.filter(|(_, f)| slot.is_some_and(|s| *f >= s)) {
-        let next = failed + chrono::Duration::minutes(retry_delay_minutes(count));
+        let next = failed + crate::clock::SignedDuration::from_mins(retry_delay_minutes(count));
         if now < next {
             return Ok(Decision::Wait(next));
         }
@@ -50,26 +50,26 @@ pub fn decide(now: NaiveDateTime, cfg: &Config, last_success: Option<NaiveDateTi
 }
 
 /// Ganze Tage seit dem letzten Erfolg, wenn die Warnschwelle erreicht ist.
-pub fn overdue_days(now: NaiveDateTime, last_success: Option<NaiveDateTime>, warn_after_days: u32) -> Option<i64> {
-    let days = now.signed_duration_since(last_success?).num_days();
+pub fn overdue_days(now: DateTime, last_success: Option<DateTime>, warn_after_days: u32) -> Option<i64> {
+    let days = crate::clock::days_since(now, last_success?);
     (warn_after_days > 0 && days >= warn_after_days as i64).then_some(days)
 }
 
 /// Soll das Fenster den letzten Erfolg als zu alt markieren? Ab der eingestellten Warnschwelle, mit Zeitplan aber nur,
 /// wenn auch ein Termin offen ist: „nur montags“ ist am Freitag nicht überfällig.
-pub fn is_overdue(now: NaiveDateTime, last_success: NaiveDateTime, cfg: &Config, scheduled: bool) -> bool {
+pub fn is_overdue(now: DateTime, last_success: DateTime, cfg: &Config, scheduled: bool) -> bool {
     overdue_days(now, Some(last_success), cfg.warn_after_days).is_some()
         && (!scheduled || schedule::last_slot(now, &cfg.schedule_times, &cfg.schedule_days).is_ok_and(|slot| schedule::is_due(Some(last_success), slot)))
 }
 
 /// Die Meldung höchstens einmal je 24 Stunden.
-pub fn notice_allowed(last_notice: Option<NaiveDateTime>, now: NaiveDateTime) -> bool {
-    last_notice.is_none_or(|t| config::from_future(t, now) || now.signed_duration_since(t).num_hours() >= 24)
+pub fn notice_allowed(last_notice: Option<DateTime>, now: DateTime) -> bool {
+    last_notice.is_none_or(|t| config::from_future(t, now) || now.duration_since(t).as_hours() >= 24)
 }
 
 /// Meldet „Backup überfällig“, wenn die Warnschwelle erreicht ist (höchstens einmal je 24 Stunden). Gelang noch
 /// nie ein Backup, zählen die Tage ab dem Einrichten des Zeitplans. Liefert `true`, wenn gemeldet wurde.
-pub fn warn_if_overdue(now: NaiveDateTime, cfg: &Config) -> bool {
+pub fn warn_if_overdue(now: DateTime, cfg: &Config) -> bool {
     let last_success = config::read_last_success();
     // Nur wenn auch ein Termin offen ist: Bei einem Zeitplan „nur montags“ ist am Freitag nichts überfällig
     if !schedule::last_slot(now, &cfg.schedule_times, &cfg.schedule_days).is_ok_and(|slot| schedule::is_due(last_success, slot)) {
@@ -104,11 +104,11 @@ pub fn dry_run(cfg: &Config) -> String {
     if !cfg.is_ready() {
         return "Warnung: Nicht eingerichtet (NAS-Adresse, Freigabe und mindestens ein Ordner sind nötig).".into();
     }
-    let now = chrono::Local::now().naive_local();
+    let now = crate::clock::now();
     match decide(now, cfg, config::read_last_success(), config::read_pause(), config::read_schedule_failures()) {
         Err(e) => format!("FEHLER: {e:#}"),
         Ok(Decision::Skip(why)) => format!("{why} – ein Zeitplan-Lauf würde jetzt nichts tun."),
-        Ok(Decision::Wait(next)) => format!("Warnung: Backup fällig, aber der letzte Versuch schlug fehl – nächster Versuch ab {}.", next.format("%H:%M")),
+        Ok(Decision::Wait(next)) => format!("Warnung: Backup fällig, aber der letzte Versuch schlug fehl – nächster Versuch ab {}.", next.strftime("%H:%M")),
         Ok(Decision::Run) if crate::smb::host_reachable(&cfg.host) => "Backup fällig und NAS erreichbar – der nächste Zeitplan-Lauf sichert.".into(),
         Ok(Decision::Run) => format!("Warnung: Backup fällig, aber NAS {} nicht erreichbar (Port 445) – der Zeitplan versucht es weiter.", cfg.host),
     }
@@ -127,7 +127,7 @@ pub fn run() -> Result<()> {
         Err(e) => {
             // Sonst fiele der Zeitplan still aus: Der Lauf hat keine Konsole, und das Protokoll bliebe leer
             note(&format!("Einstellungen nicht lesbar – kein Backup: {}", config::load_error_text(&e)));
-            if notice_allowed(config::read_config_notice(), chrono::Local::now().naive_local()) {
+            if notice_allowed(config::read_config_notice(), crate::clock::now()) {
                 crate::notify::config_unreadable();
                 config::write_config_notice();
             }
@@ -138,7 +138,7 @@ pub fn run() -> Result<()> {
         note("Nicht eingerichtet – übersprungen");
         return Ok(());
     }
-    let now = chrono::Local::now().naive_local();
+    let now = crate::clock::now();
     match decide(now, &cfg, config::read_last_success(), config::read_pause(), config::read_schedule_failures())? {
         Decision::Run => {}
         Decision::Skip(why) => {
@@ -146,7 +146,7 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         Decision::Wait(next) => {
-            note(&format!("Letzter Versuch fehlgeschlagen – nächster Versuch ab {}", next.format("%H:%M")));
+            note(&format!("Letzter Versuch fehlgeschlagen – nächster Versuch ab {}", next.strftime("%H:%M")));
             warn_if_overdue(now, &cfg);
             return Ok(());
         }
@@ -164,7 +164,7 @@ pub fn run() -> Result<()> {
     note("Backup gestartet");
     let result = crate::run_headless(true);
     if result.is_err() {
-        warn_if_overdue(chrono::Local::now().naive_local(), &cfg);
+        warn_if_overdue(crate::clock::now(), &cfg);
     }
     result
 }
@@ -186,10 +186,9 @@ fn wait_store(attempts: u32, wait: std::time::Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, NaiveTime};
 
-    fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
-        NaiveDateTime::new(NaiveDate::from_ymd_opt(2026, 11, day).unwrap(), NaiveTime::from_hms_opt(h, m, 0).unwrap())
+    fn at(day: i8, h: i8, m: i8) -> DateTime {
+        jiff::civil::date(2026, 11, day).at(h, m, 0, 0)
     }
 
     fn cfg() -> Config {

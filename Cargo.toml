@@ -1,38 +1,38 @@
 [package]
 name = "restic-backup-app"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "restic-Backup auf NAS (SMB) mit Zeitplan, Restore und Retention"
 license = "MIT"
 
 [dependencies]
 anyhow = "1.0.104"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1.1.1"
 clap = { version = "4.6.7", features = ["derive"] }
 directories = "6.0.0"
 # OpenGL (glow) statt wgpu: schnellerer Start, weniger Speicher, kleinere Datei; die Oberfläche braucht kein Vulkan
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "web_screen_reader", "glow", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "web_screen_reader", "glow", "x11"] }
 # Schlüsselbund direkt über keyring-core und den Speicher der Plattform (statt des Sammelpakets `keyring`): Dessen
 # einmalige Initialisierung merkt sich einen Fehlschlag für den ganzen Prozess; so lässt sie sich wiederholen
 keyring-core = "1.0.1"
 notify-rust = "4.18.2"
-rfd = "0.17.2"
+rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.1.8"
-tray-icon = "0.26.1"
+tray-icon = "0.29.0"
 ureq = "3.5.1"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 # Nur für die Wahl des X11-Backends (Fenster verstecken geht unter Wayland nicht); gleiche Version wie eframe
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1.1.0"

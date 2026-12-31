@@ -365,7 +365,7 @@ impl App {
 
     /// Filter und Liste der Snapshots nach Zeiträumen; ein Klick auf eine Zeile wählt den Snapshot.
     fn snapshot_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let now = chrono::Local::now();
+        let now = crate::clock::ZonedDateTime::now();
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.snap.filter).hint_text("Datum, Rechner, Pfad").desired_width(170.0));
             egui::ComboBox::from_id_salt("snap_folder").selected_text(self.snap.folder.clone().unwrap_or_else(|| "Alle Ordner".into())).width(150.0).truncate().show_ui(ui, |ui| {
@@ -382,7 +382,7 @@ impl App {
             });
         });
         // Einmal je Frame filtern
-        let visible: Vec<usize> = (0..self.snap.snapshots.len()).filter(|&i| ui::snapshot_matches(&self.snap.snapshots[i], &self.snap.filter, self.snap.folder.as_deref(), self.snap.range, now)).collect();
+        let visible: Vec<usize> = (0..self.snap.snapshots.len()).filter(|&i| ui::snapshot_matches(&self.snap.snapshots[i], &self.snap.filter, self.snap.folder.as_deref(), self.snap.range, &now)).collect();
         let total = self.snap.snapshots.len();
         let mut to_select = None;
         if total == 0 {
@@ -415,7 +415,7 @@ impl App {
             }
             let head = |t: &str| RichText::new(t).color(muted).size(13.0);
             ui::row(ui, 20.0, 0, false, false, "Spalten", |ui| line(ui, head("Zeitpunkt"), head("Alter"), head("Rechner"), head("Ordner"), head("ID")));
-            let rows = list_rows(&visible, |i| ui::snapshot_group(&self.snap.snapshots[i].time, now));
+            let rows = list_rows(&visible, |i| ui::snapshot_group(&self.snap.snapshots[i].time, &now));
             let height = (ui.available_height() - 60.0).max(ROW * 3.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().id_salt("snaps").max_height(height).auto_shrink([false, true]).show_rows(ui, ROW, rows.len(), |ui, range| {
@@ -432,7 +432,7 @@ impl App {
                     let s = &self.snap.snapshots[i];
                     let when = ui::day_time(&s.time);
                     let r = ui::row(ui, ROW, range.start + n, false, true, &when, |ui| {
-                        line(ui, RichText::new(&when), RichText::new(ui::iso_age(&s.time, now)).color(muted).size(13.0), RichText::new(&s.hostname), RichText::new(s.paths.join(", ")), RichText::new(&s.short_id).monospace().size(12.5).color(muted));
+                        line(ui, RichText::new(&when), RichText::new(ui::iso_age(&s.time, &now)).color(muted).size(13.0), RichText::new(&s.hostname), RichText::new(s.paths.join(", ")), RichText::new(&s.short_id).monospace().size(12.5).color(muted));
                     });
                     if r.clicked() {
                         to_select = Some(s.id.clone());
@@ -455,7 +455,7 @@ impl App {
     fn selected_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: &str) {
         let Some(pos) = self.snap.snapshots.iter().position(|s| s.id == id) else { return };
         let s = &self.snap.snapshots[pos];
-        let (when, age) = (ui::day_time(&s.time), ui::iso_age(&s.time, chrono::Local::now()));
+        let (when, age) = (ui::day_time(&s.time), ui::iso_age(&s.time, &crate::clock::ZonedDateTime::now()));
         let about = format!("Rechner {}, ID {}\n{}", s.hostname, s.short_id, s.paths.join("\n"));
         // Neueste zuerst: Der ältere Stand steht dahinter. Nur Stände desselben Rechners mit denselben Ordnern
         let same = |o: &&Snapshot| o.hostname == s.hostname && o.paths == s.paths;

@@ -308,7 +308,7 @@ pub fn status(ui: &mut egui::Ui, msg: &str) {
 
 /// Protokoll des letzten Laufs als Satz, z. B. „Letztes Backup vor 3 Std. erfolgreich“. `overdue` entscheidet, ob ein
 /// erfolgreicher Lauf zu diesem Zeitpunkt schon zu alt ist.
-pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime, overdue: impl Fn(chrono::NaiveDateTime) -> bool) -> (String, Tone) {
+pub fn last_run_sentence(log: &str, now: crate::clock::DateTime, overdue: impl Fn(crate::clock::DateTime) -> bool) -> (String, Tone) {
     let head = log.lines().next().unwrap_or_default();
     let (result, mut tone) = if head.contains("ERFOLGREICH") {
         if log.lines().last().is_some_and(|l| l.contains("mit Warnungen")) { ("mit Warnungen abgeschlossen", Tone::Warn) } else { ("erfolgreich", Tone::Ok) }
@@ -330,7 +330,7 @@ pub fn last_run_sentence(log: &str, now: chrono::NaiveDateTime, overdue: impl Fn
 
 /// Zeitstempel aus Verlauf und Protokoll (`JJJJ-MM-TT HH:MM:SS`) als `TT.MM. HH:MM`.
 pub fn log_time(time: &str) -> String {
-    chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S").map_or(time.to_string(), |t| t.format("%d.%m. %H:%M").to_string())
+    crate::clock::parse_stamp(time).map_or(time.to_string(), |t| t.strftime("%d.%m. %H:%M").to_string())
 }
 
 /// Fortschrittszeile eines Backups: verarbeitete Menge, Durchschnittstempo und, wenn restic vorab gezählt hat,
@@ -389,9 +389,9 @@ pub fn human_bytes(n: u64) -> String {
 
 /// ISO-Zeitstempel von restic (`2026-11-05T02:00:01.123+01:00`) als `05.11.2026 02:00`.
 pub fn short_time(iso: &str) -> String {
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(t) => t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string(),
-        Err(_) => iso.chars().take(16).collect::<String>().replace('T', " "),
+    match crate::clock::parse_iso(iso) {
+        Some(t) => t.strftime("%d.%m.%Y %H:%M").to_string(),
+        None => iso.chars().take(16).collect::<String>().replace('T', " "),
     }
 }
 
@@ -418,11 +418,11 @@ impl SnapRange {
 }
 
 /// Passt ein Snapshot zu Textfilter, Ordner und Zeitraum? Alle Filter wirken zusammen (UND).
-pub fn snapshot_matches(s: &crate::restic::Snapshot, needle: &str, folder: Option<&str>, range: SnapRange, now: chrono::DateTime<chrono::Local>) -> bool {
+pub fn snapshot_matches(s: &crate::restic::Snapshot, needle: &str, folder: Option<&str>, range: SnapRange, now: &crate::clock::ZonedDateTime) -> bool {
     if let Some(f) = folder && !s.paths.iter().any(|p| p == f) {
         return false;
     }
-    if let (Some(days), Ok(t)) = (range.days(), chrono::DateTime::parse_from_rfc3339(&s.time)) && now.signed_duration_since(t).num_days() >= days {
+    if let (Some(days), Some(t)) = (range.days(), crate::clock::parse_iso(&s.time)) && now.duration_since(&t).as_hours() / 24 >= days {
         return false;
     }
     let needle = needle.to_lowercase();
@@ -430,53 +430,48 @@ pub fn snapshot_matches(s: &crate::restic::Snapshot, needle: &str, folder: Optio
 }
 
 /// Zeitpunkt aus der Kopfzeile des Protokolls (`2026-11-05 08:39:31 – ERFOLGREICH`).
-fn run_time(head: &str) -> Option<chrono::NaiveDateTime> {
-    chrono::NaiveDateTime::parse_from_str(head.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()
+fn run_time(head: &str) -> Option<crate::clock::DateTime> {
+    crate::clock::parse_stamp(head.get(..19)?)
 }
 
 /// Alter als Text, z. B. „vor 3 Std.“.
-pub fn age_text(t: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
-    let d = now.signed_duration_since(t);
-    if d.num_minutes() < 1 {
+pub fn age_text(t: crate::clock::DateTime, now: crate::clock::DateTime) -> String {
+    let d = now.duration_since(t);
+    if d.as_mins() < 1 {
         "gerade eben".to_string()
-    } else if d.num_hours() < 1 {
-        format!("vor {} Min.", d.num_minutes())
-    } else if d.num_hours() < 48 {
-        format!("vor {} Std.", d.num_hours())
+    } else if d.as_hours() < 1 {
+        format!("vor {} Min.", d.as_mins())
+    } else if d.as_hours() < 48 {
+        format!("vor {} Std.", d.as_hours())
     } else {
-        format!("vor {} Tagen", d.num_days())
+        format!("vor {} Tagen", d.as_hours() / 24)
     }
 }
 
 /// Alter eines Snapshots (ISO-Zeitstempel); leer, wenn er sich nicht lesen lässt.
-pub fn iso_age(iso: &str, now: chrono::DateTime<chrono::Local>) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso).map_or(String::new(), |t| age_text(t.with_timezone(&chrono::Local).naive_local(), now.naive_local()))
+pub fn iso_age(iso: &str, now: &crate::clock::ZonedDateTime) -> String {
+    crate::clock::parse_iso(iso).map_or(String::new(), |t| age_text(t.datetime(), now.datetime()))
 }
 
 /// Überschrift, unter der ein Snapshot in der Liste steht: „Heute“, „Gestern“, „Letzte 7 Tage“, sonst der Monat.
-pub fn snapshot_group(iso: &str, now: chrono::DateTime<chrono::Local>) -> String {
-    use chrono::Datelike;
+pub fn snapshot_group(iso: &str, now: &crate::clock::ZonedDateTime) -> String {
     const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
-    let Ok(t) = chrono::DateTime::parse_from_rfc3339(iso) else { return "Ohne Datum".into() };
-    let day = t.with_timezone(&chrono::Local).date_naive();
-    match now.date_naive().signed_duration_since(day).num_days() {
+    let Some(t) = crate::clock::parse_iso(iso) else { return "Ohne Datum".into() };
+    let day = t.date();
+    match now.date().duration_since(day).as_hours() / 24 {
         ..=0 => "Heute".into(),
         1 => "Gestern".into(),
         2..=7 => "Letzte 7 Tage".into(),
-        _ => format!("{} {}", MONTHS[day.month0() as usize], day.year()),
+        _ => format!("{} {}", MONTHS[day.month() as usize - 1], day.year()),
     }
 }
 
 /// ISO-Zeitstempel mit Wochentag: `Mi 05.11.2026 02:00`.
 pub fn day_time(iso: &str) -> String {
-    use chrono::Datelike;
     const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(t) => {
-            let t = t.with_timezone(&chrono::Local);
-            format!("{} {}", DAYS[t.weekday().num_days_from_monday() as usize], t.format("%d.%m.%Y %H:%M"))
-        }
-        Err(_) => short_time(iso),
+    match crate::clock::parse_iso(iso) {
+        Some(t) => format!("{} {}", DAYS[t.weekday().to_monday_zero_offset() as usize], t.strftime("%d.%m.%Y %H:%M")),
+        None => short_time(iso),
     }
 }
 
@@ -499,8 +494,8 @@ pub fn count(n: u64) -> String {
 }
 
 /// Morgen früh um 6 Uhr (Ende der Kurz-Pause).
-pub fn tomorrow_morning(now: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
-    (now.date() + chrono::Duration::days(1)).and_hms_opt(6, 0, 0).unwrap_or(now)
+pub fn tomorrow_morning(now: crate::clock::DateTime) -> crate::clock::DateTime {
+    now.date().tomorrow().map_or(now, |d| d.at(6, 0, 0, 0))
 }
 
 /// Lässt sich das Fenster verstecken? Unter Wayland geht das nicht (winit ignoriert den Befehl); deshalb läuft das
@@ -545,7 +540,7 @@ mod tests {
 
     #[test]
     fn alter_des_laufs() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 11, 5).at(12, 0, 0, 0);
         let t = |s: &str| run_time(s).unwrap();
         assert_eq!(age_text(t("2026-11-05 11:30:00 – ERFOLGREICH"), now), "vor 30 Min.");
         assert_eq!(age_text(t("2026-11-04 12:00:00 – FEHLER"), now), "vor 24 Std.");
@@ -559,7 +554,7 @@ mod tests {
 
     #[test]
     fn snapshot_filter() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-05T12:00:00+00:00").unwrap().with_timezone(&chrono::Local);
+        let now = &crate::clock::parse_iso("2026-11-05T12:00:00+00:00").unwrap();
         let neu = snap("2026-11-04T12:00:00+00:00", &["/a"]);
         let alt = snap("2026-08-01T12:00:00+00:00", &["/b"]);
         assert!(snapshot_matches(&neu, "", None, SnapRange::All, now));
@@ -576,21 +571,21 @@ mod tests {
 
     #[test]
     fn snapshot_gruppen_und_verlauf() {
-        use chrono::TimeZone;
-        let now = chrono::Local.with_ymd_and_hms(2026, 11, 5, 12, 0, 0).unwrap();
-        let g = |days: i64| snapshot_group(&(now - chrono::Duration::days(days)).to_rfc3339(), now);
+        let now = &jiff::civil::date(2026, 11, 5).at(12, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap();
+        let iso = |t: &crate::clock::ZonedDateTime| t.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
+        let g = |days: i64| snapshot_group(&iso(&(now.clone() - crate::clock::SignedDuration::from_hours(24 * days))), now);
         assert_eq!((g(0), g(1), g(7), g(8)), ("Heute".into(), "Gestern".into(), "Letzte 7 Tage".into(), "Oktober 2026".into()));
         assert_eq!(snapshot_group("kaputt", now), "Ohne Datum");
-        assert_eq!(day_time(&now.to_rfc3339()), "Do 05.11.2026 12:00");
-        assert_eq!(iso_age(&(now - chrono::Duration::hours(3)).to_rfc3339(), now), "vor 3 Std.");
+        assert_eq!(day_time(&iso(now)), "Do 05.11.2026 12:00");
+        assert_eq!(iso_age(&iso(&(now.clone() - crate::clock::SignedDuration::from_hours(3))), now), "vor 3 Std.");
         assert_eq!(run_summary("Snapshot 01ab34cd: 11 neue Dateien, 2,0 KB hinzugefügt"), "11 neue Dateien, 2,0 KB hinzugefügt");
         assert_eq!(run_summary("FEHLER: a: b"), "FEHLER: a: b");
     }
 
     #[test]
     fn pause_bis_morgen() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(22, 30, 0).unwrap();
-        assert_eq!(tomorrow_morning(now), chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap().and_hms_opt(6, 0, 0).unwrap());
+        let now = jiff::civil::date(2026, 11, 5).at(22, 30, 0, 0);
+        assert_eq!(tomorrow_morning(now), jiff::civil::date(2026, 11, 6).at(6, 0, 0, 0));
     }
 
     #[test]
@@ -614,8 +609,8 @@ mod tests {
 
     #[test]
     fn letzter_lauf_als_satz() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
-        let s = |l: &str| last_run_sentence(l, now, |t| now.signed_duration_since(t).num_days() >= 3);
+        let now = jiff::civil::date(2026, 11, 5).at(12, 0, 0, 0);
+        let s = |l: &str| last_run_sentence(l, now, |t| crate::clock::days_since(now, t) >= 3);
         assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup abgeschlossen."), ("Letztes Backup vor 3 Std. erfolgreich".into(), Tone::Ok));
         assert_eq!(s("2026-11-05 09:00:00 – ERFOLGREICH\nBackup mit Warnungen abgeschlossen.").1, Tone::Warn);
         assert_eq!(s("2026-11-01 09:00:00 – ERFOLGREICH").1, Tone::Warn);

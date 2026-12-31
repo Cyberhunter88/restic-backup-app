@@ -274,23 +274,21 @@ pub fn last_check_path() -> Result<PathBuf> {
 /// Liegt der Zeitstempel in der Zukunft? Dann ging die Uhr beim Schreiben falsch (leere BIOS-Batterie), und er darf
 /// nichts aufhalten: Ein „letzter Erfolg“ von übernächstem Jahr hielte sonst alle Backups bis dahin still an.
 /// Bis zu einem Tag Abstand ist normal (Zeitumstellung, Reise in eine andere Zeitzone).
-pub fn from_future(t: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> bool {
-    t.signed_duration_since(now) > chrono::Duration::days(1)
+pub fn from_future(t: crate::clock::DateTime, now: crate::clock::DateTime) -> bool {
+    t.duration_since(now) > crate::clock::SignedDuration::from_hours(24)
 }
 
 /// Ergebnis der letzten Repository-Prüfung.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LastCheck {
-    pub time: chrono::NaiveDateTime,
+    pub time: crate::clock::DateTime,
     pub ok: bool,
 }
-
-const CHECK_FMT: &str = "%Y-%m-%d %H:%M:%S";
 
 pub fn write_last_check(ok: bool) {
     if let Ok(p) = last_check_path() {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = write_atomic(&p, &format!("{}\t{}\n", chrono::Local::now().format(CHECK_FMT), if ok { "ok" } else { "fehler" }));
+        let _ = write_atomic(&p, &format!("{}\t{}\n", crate::clock::now().strftime(crate::clock::STAMP), if ok { "ok" } else { "fehler" }));
     }
 }
 
@@ -300,12 +298,12 @@ pub fn read_last_check() -> Option<LastCheck> {
 
 fn parse_last_check(text: &str) -> Option<LastCheck> {
     let (t, r) = text.trim().split_once('\t')?;
-    Some(LastCheck { time: chrono::NaiveDateTime::parse_from_str(t, CHECK_FMT).ok()?, ok: r == "ok" })
+    Some(LastCheck { time: crate::clock::parse_stamp(t)?, ok: r == "ok" })
 }
 
 /// Ist eine Prüfung fällig? Ohne bisherige Prüfung: ja (sofern aktiviert).
-pub fn check_due(last: Option<&LastCheck>, interval_days: u32, now: chrono::NaiveDateTime) -> bool {
-    interval_days > 0 && last.is_none_or(|l| from_future(l.time, now) || now.signed_duration_since(l.time).num_days() >= interval_days as i64)
+pub fn check_due(last: Option<&LastCheck>, interval_days: u32, now: crate::clock::DateTime) -> bool {
+    interval_days > 0 && last.is_none_or(|l| from_future(l.time, now) || crate::clock::days_since(now, l.time) >= interval_days as i64)
 }
 
 /// Abstand in Tagen, in dem `forget` zusätzlich mit `--prune` läuft (Prune liest über SMB den ganzen Index).
@@ -318,7 +316,7 @@ pub fn last_prune_path() -> Result<PathBuf> {
 pub fn write_last_prune() {
     if let Ok(p) = last_prune_path() {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = write_atomic(&p, &format!("{}\tok\n", chrono::Local::now().format(CHECK_FMT)));
+        let _ = write_atomic(&p, &format!("{}\tok\n", crate::clock::now().strftime(crate::clock::STAMP)));
     }
 }
 
@@ -327,12 +325,9 @@ pub fn read_last_prune() -> Option<LastCheck> {
 }
 
 /// Ist wieder ein Prune fällig? Ohne bisherigen Prune: ja.
-pub fn prune_due(last: Option<&LastCheck>, now: chrono::NaiveDateTime) -> bool {
-    last.is_none_or(|l| from_future(l.time, now) || now.signed_duration_since(l.time).num_days() >= PRUNE_INTERVAL_DAYS)
+pub fn prune_due(last: Option<&LastCheck>, now: crate::clock::DateTime) -> bool {
+    last.is_none_or(|l| from_future(l.time, now) || crate::clock::days_since(now, l.time) >= PRUNE_INTERVAL_DAYS)
 }
-
-/// Zeitstempel-Dateien im Datenverzeichnis (letzter Erfolg, Pause, Hinweise …).
-const TS_FMT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Schreibt erst in eine Nachbardatei und benennt sie dann um, damit ein Absturz oder Stromausfall
 /// mitten im Schreiben keine halbe (unlesbare) Datei hinterlässt.
@@ -348,24 +343,24 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
-fn read_ts(name: &str) -> Option<chrono::NaiveDateTime> {
+fn read_ts(name: &str) -> Option<crate::clock::DateTime> {
     let text = std::fs::read_to_string(data_dir().ok()?.join(name)).ok()?;
-    chrono::NaiveDateTime::parse_from_str(text.trim(), TS_FMT).ok()
+    crate::clock::parse_stamp(text.trim())
 }
 
-fn write_ts(name: &str, t: chrono::NaiveDateTime) {
+fn write_ts(name: &str, t: crate::clock::DateTime) {
     if let Ok(d) = data_dir() {
         let _ = std::fs::create_dir_all(&d);
-        let _ = write_atomic(&d.join(name), &format!("{}\n", t.format(TS_FMT)));
+        let _ = write_atomic(&d.join(name), &format!("{}\n", t.strftime(crate::clock::STAMP)));
     }
 }
 
-fn now() -> chrono::NaiveDateTime {
-    chrono::Local::now().naive_local()
+fn now() -> crate::clock::DateTime {
+    crate::clock::now()
 }
 
 /// Zeitpunkt des letzten erfolgreichen Backups (auch mit Warnungen).
-pub fn read_last_success() -> Option<chrono::NaiveDateTime> {
+pub fn read_last_success() -> Option<crate::clock::DateTime> {
     read_ts("last-success.txt").filter(|t| !from_future(*t, now()))
 }
 
@@ -375,21 +370,21 @@ const SCHEDULE_FAILURES_FILE: &str = "schedule-failures.txt";
 /// Wartezeit heute nicht gleich auf das Maximum setzen).
 const FAILURE_STREAK_HOURS: i64 = 6;
 
-fn parse_schedule_failures(text: &str) -> Option<(u32, chrono::NaiveDateTime)> {
+fn parse_schedule_failures(text: &str) -> Option<(u32, crate::clock::DateTime)> {
     let (n, t) = text.trim().split_once('\t')?;
-    Some((n.parse().ok()?, chrono::NaiveDateTime::parse_from_str(t, TS_FMT).ok()?))
+    Some((n.parse().ok()?, crate::clock::parse_stamp(t)?))
 }
 
 /// Zählerstand nach einem weiteren Fehlschlag zum Zeitpunkt `now`.
-fn next_failure_count(prev: Option<(u32, chrono::NaiveDateTime)>, now: chrono::NaiveDateTime) -> u32 {
+fn next_failure_count(prev: Option<(u32, crate::clock::DateTime)>, now: crate::clock::DateTime) -> u32 {
     match prev {
-        Some((n, t)) if now.signed_duration_since(t).num_hours() < FAILURE_STREAK_HOURS => n.saturating_add(1),
+        Some((n, t)) if now.duration_since(t).as_hours() < FAILURE_STREAK_HOURS => n.saturating_add(1),
         _ => 1,
     }
 }
 
 /// Fehlgeschlagene Zeitplan-Läufe in Folge und der Zeitpunkt des letzten (der Zeitplan wartet danach gestaffelt).
-pub fn read_schedule_failures() -> Option<(u32, chrono::NaiveDateTime)> {
+pub fn read_schedule_failures() -> Option<(u32, crate::clock::DateTime)> {
     parse_schedule_failures(&std::fs::read_to_string(data_dir().ok()?.join(SCHEDULE_FAILURES_FILE)).ok()?)
 }
 
@@ -399,7 +394,7 @@ pub fn record_schedule_failure() -> u32 {
     let n = next_failure_count(read_schedule_failures(), t);
     if let Ok(d) = data_dir() {
         let _ = std::fs::create_dir_all(&d);
-        let _ = write_atomic(&d.join(SCHEDULE_FAILURES_FILE), &format!("{n}\t{}\n", t.format(TS_FMT)));
+        let _ = write_atomic(&d.join(SCHEDULE_FAILURES_FILE), &format!("{n}\t{}\n", t.strftime(crate::clock::STAMP)));
     }
     n
 }
@@ -431,7 +426,7 @@ pub fn append_schedule_log(msg: &str) {
     let _ = std::fs::create_dir_all(&d);
     let p = d.join("schedule.log");
     let mut lines: Vec<String> = std::fs::read_to_string(&p).unwrap_or_default().lines().map(String::from).collect();
-    push_schedule_log(&mut lines, &now().format(TS_FMT).to_string(), msg);
+    push_schedule_log(&mut lines, &now().strftime(crate::clock::STAMP).to_string(), msg);
     let _ = write_atomic(&p, &(lines.join("\n") + "\n"));
 }
 
@@ -443,11 +438,11 @@ pub fn read_schedule_log(n: usize) -> Vec<(String, String)> {
 }
 
 /// Bis wann der Zeitplan pausiert ist (falls gesetzt).
-pub fn read_pause() -> Option<chrono::NaiveDateTime> {
+pub fn read_pause() -> Option<crate::clock::DateTime> {
     read_ts("pause-until.txt")
 }
 
-pub fn write_pause(until: Option<chrono::NaiveDateTime>) {
+pub fn write_pause(until: Option<crate::clock::DateTime>) {
     match until {
         Some(t) => write_ts("pause-until.txt", t),
         None => {
@@ -459,12 +454,12 @@ pub fn write_pause(until: Option<chrono::NaiveDateTime>) {
 }
 
 /// Ist die Pause zum Zeitpunkt `now` noch aktiv?
-pub fn pause_active(until: Option<chrono::NaiveDateTime>, now: chrono::NaiveDateTime) -> bool {
+pub fn pause_active(until: Option<crate::clock::DateTime>, now: crate::clock::DateTime) -> bool {
     until.is_some_and(|u| u > now)
 }
 
 /// Wann zuletzt die „Seit X Tagen kein Backup“-Meldung gesendet wurde.
-pub fn read_overdue_notice() -> Option<chrono::NaiveDateTime> {
+pub fn read_overdue_notice() -> Option<crate::clock::DateTime> {
     read_ts("last-overdue-notice.txt")
 }
 
@@ -473,7 +468,7 @@ pub fn write_overdue_notice() {
 }
 
 /// Wann zuletzt gemeldet wurde, dass der Zeitplan die Einstellungen nicht lesen kann.
-pub fn read_config_notice() -> Option<chrono::NaiveDateTime> {
+pub fn read_config_notice() -> Option<crate::clock::DateTime> {
     read_ts("last-config-notice.txt")
 }
 
@@ -500,7 +495,7 @@ pub fn write_window_size(w: f32, h: f32) {
 }
 
 /// Wann zuletzt nach einer neuen Version gesucht wurde.
-pub fn read_update_check() -> Option<chrono::NaiveDateTime> {
+pub fn read_update_check() -> Option<crate::clock::DateTime> {
     read_ts("update-check.txt")
 }
 
@@ -549,7 +544,7 @@ const CANCEL_FLAG_FILE: &str = "cancel.flag";
 /// Der Prozess schreibt ihn in `run-status.txt`, solange er die `RunLock` hält.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunStatus {
-    pub started: Option<chrono::NaiveDateTime>,
+    pub started: Option<crate::clock::DateTime>,
     /// 0.0 bis 1.0
     pub percent: f32,
     /// Aktueller Schritt
@@ -559,14 +554,14 @@ pub struct RunStatus {
 }
 
 fn format_run_status(s: &RunStatus) -> String {
-    let started = s.started.map(|t| t.format(TS_FMT).to_string()).unwrap_or_default();
+    let started = s.started.map(|t| t.strftime(crate::clock::STAMP).to_string()).unwrap_or_default();
     let clean = |t: &str| t.trim_end().replace(['\t', '\n', '\r'], " ");
     format!("{started}\t{:.4}\t{}\t{}\n", s.percent, clean(&s.text), clean(&s.detail))
 }
 
 fn parse_run_status(text: &str) -> RunStatus {
     let mut parts = text.trim_end_matches('\n').splitn(4, '\t');
-    let started = parts.next().and_then(|t| chrono::NaiveDateTime::parse_from_str(t, TS_FMT).ok());
+    let started = parts.next().and_then(crate::clock::parse_stamp);
     let percent = parts.next().and_then(|p| p.parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 1.0);
     RunStatus { started, percent, text: parts.next().unwrap_or("").to_string(), detail: parts.next().unwrap_or("").to_string() }
 }
@@ -680,7 +675,7 @@ pub enum RunResult {
 fn append_history(result: RunResult, lines: &[String]) -> Result<()> {
     let p = history_path()?;
     let summary = lines.iter().rev().find(|l| l.starts_with("Snapshot")).or(lines.last()).cloned().unwrap_or_default().replace(['\t', '\n'], " ");
-    let line = format!("{}\t{}\t{}", chrono::Local::now().format("%d.%m.%Y %H:%M"), match result {
+    let line = format!("{}\t{}\t{}", crate::clock::now().strftime("%d.%m.%Y %H:%M"), match result {
         RunResult::Ok => "ok",
         RunResult::Failed => "fehler",
         RunResult::Cancelled => "abbruch",
@@ -714,7 +709,7 @@ pub fn write_last_run(result: RunResult, lines: &[String]) -> Result<()> {
         RunResult::Failed => "FEHLER",
         RunResult::Cancelled => "ABGEBROCHEN",
     };
-    let head = format!("{} – {word}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    let head = format!("{} – {word}", crate::clock::now().strftime(crate::clock::STAMP));
     write_atomic(&p, &format!("{head}\n{}\n", lines.join("\n")))?;
     Ok(())
 }
@@ -884,7 +879,7 @@ mod tests {
 
     #[test]
     fn timestamps_from_the_future_do_not_block() {
-        let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, TS_FMT).unwrap();
+        let t = |s: &str| crate::clock::parse_stamp(s).unwrap();
         let now = t("2026-11-10 20:00:00");
         assert!(from_future(t("2038-01-01 00:00:00"), now));
         // Zeitumstellung und Zeitzonenwechsel sind keine falsche Uhr
@@ -897,7 +892,7 @@ mod tests {
 
     #[test]
     fn schedule_failures_format_and_streak() {
-        let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, TS_FMT).unwrap();
+        let t = |s: &str| crate::clock::parse_stamp(s).unwrap();
         assert_eq!(parse_schedule_failures("3\t2026-11-10 20:00:00\n"), Some((3, t("2026-11-10 20:00:00"))));
         assert_eq!(parse_schedule_failures("kaputt"), None);
         assert_eq!(parse_schedule_failures(""), None);
@@ -934,7 +929,7 @@ mod tests {
 
     #[test]
     fn run_status_roundtrip_and_robust() {
-        let t = chrono::NaiveDate::from_ymd_opt(2026, 11, 10).unwrap().and_hms_opt(16, 37, 5).unwrap();
+        let t = jiff::civil::date(2026, 11, 10).at(16, 37, 5, 0);
         let s = RunStatus { started: Some(t), percent: 0.42, text: "Sichere\tDateien\n".into(), detail: "3 Dateien".into() };
         let back = parse_run_status(&format_run_status(&s));
         assert_eq!(back, RunStatus { started: Some(t), percent: 0.42, text: "Sichere Dateien".into(), detail: "3 Dateien".into() });
@@ -1041,7 +1036,7 @@ mod tests {
 
     #[test]
     fn prune_due_rules() {
-        let now = chrono::NaiveDateTime::parse_from_str("2026-11-06 12:00:00", CHECK_FMT).unwrap();
+        let now = crate::clock::parse_stamp("2026-11-06 12:00:00").unwrap();
         let alt = parse_last_check("2026-10-30 12:00:00	ok
 ").unwrap();
         let neu = parse_last_check("2026-11-05 12:00:00	ok
@@ -1053,7 +1048,7 @@ mod tests {
 
     #[test]
     fn check_due_rules() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 11, 5).at(12, 0, 0, 0);
         let l = parse_last_check("2026-10-30 12:00:00\tok\n").unwrap();
         assert!(l.ok);
         assert!(!check_due(Some(&l), 7, now));
@@ -1066,11 +1061,11 @@ mod tests {
 
     #[test]
     fn pause_rules() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 11, 5).at(12, 0, 0, 0);
         assert!(!pause_active(None, now));
-        assert!(pause_active(Some(now + chrono::Duration::hours(1)), now));
+        assert!(pause_active(Some(now + crate::clock::SignedDuration::from_hours(1)), now));
         assert!(!pause_active(Some(now), now));
-        assert!(!pause_active(Some(now - chrono::Duration::days(1)), now));
+        assert!(!pause_active(Some(now - crate::clock::SignedDuration::from_hours(24)), now));
     }
 
     #[test]

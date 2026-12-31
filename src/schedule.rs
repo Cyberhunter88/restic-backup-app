@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use chrono::{Datelike, NaiveDateTime};
+use crate::clock::DateTime;
 use std::process::Command;
 
 pub fn parse_time(t: &str) -> Result<(u32, u32)> {
@@ -65,16 +65,21 @@ pub fn calendar_lines(times: &[String], days: &[bool; 7]) -> Result<Vec<String>>
     Ok(parsed_times(times)?.into_iter().map(|(h, m)| format!("OnCalendar={prefix}*-*-* {h:02}:{m:02}:00")).collect())
 }
 
+/// Termin an einem Tag; `None` bei einer Uhrzeit, die es nicht gibt.
+fn slot_at(date: jiff::civil::Date, h: u32, m: u32) -> Option<DateTime> {
+    Some(date.to_datetime(jiff::civil::Time::new(h.try_into().ok()?, m.try_into().ok()?, 0, 0).ok()?))
+}
+
 /// Jüngster geplanter Termin, der nicht nach `now` liegt (höchstens 7 Tage zurück).
-pub fn last_slot(now: NaiveDateTime, times: &[String], days: &[bool; 7]) -> Result<Option<NaiveDateTime>> {
+pub fn last_slot(now: DateTime, times: &[String], days: &[bool; 7]) -> Result<Option<DateTime>> {
     let parsed = parsed_times(times)?;
-    for back in 0..=7 {
-        let date = now.date() - chrono::Duration::days(back);
-        if !days[date.weekday().num_days_from_monday() as usize] {
+    for back in 0..=7i64 {
+        let date = now.date() - crate::clock::SignedDuration::from_hours(24 * back);
+        if !days[date.weekday().to_monday_zero_offset() as usize] {
             continue;
         }
         for (h, m) in parsed.iter().rev() {
-            if let Some(slot) = date.and_hms_opt(*h, *m, 0).filter(|s| *s <= now) {
+            if let Some(slot) = slot_at(date, *h, *m).filter(|s| *s <= now) {
                 return Ok(Some(slot));
             }
         }
@@ -83,15 +88,15 @@ pub fn last_slot(now: NaiveDateTime, times: &[String], days: &[bool; 7]) -> Resu
 }
 
 /// Nächster geplanter Termin nach `now` (höchstens 7 Tage voraus).
-pub fn next_slot(now: NaiveDateTime, times: &[String], days: &[bool; 7]) -> Result<Option<NaiveDateTime>> {
+pub fn next_slot(now: DateTime, times: &[String], days: &[bool; 7]) -> Result<Option<DateTime>> {
     let parsed = parsed_times(times)?;
-    for ahead in 0..=7 {
-        let date = now.date() + chrono::Duration::days(ahead);
-        if !days[date.weekday().num_days_from_monday() as usize] {
+    for ahead in 0..=7i64 {
+        let date = now.date() + crate::clock::SignedDuration::from_hours(24 * ahead);
+        if !days[date.weekday().to_monday_zero_offset() as usize] {
             continue;
         }
         for (h, m) in &parsed {
-            if let Some(slot) = date.and_hms_opt(*h, *m, 0).filter(|s| *s > now) {
+            if let Some(slot) = slot_at(date, *h, *m).filter(|s| *s > now) {
                 return Ok(Some(slot));
             }
         }
@@ -100,7 +105,7 @@ pub fn next_slot(now: NaiveDateTime, times: &[String], days: &[bool; 7]) -> Resu
 }
 
 /// Ist ein Backup fällig? Ja, wenn seit dem letzten geplanten Termin noch keins gelang.
-pub fn is_due(last_success: Option<NaiveDateTime>, slot: Option<NaiveDateTime>) -> bool {
+pub fn is_due(last_success: Option<DateTime>, slot: Option<DateTime>) -> bool {
     slot.is_some_and(|s| last_success.is_none_or(|l| l < s))
 }
 
@@ -358,9 +363,9 @@ fn remove_stamp() {
 }
 
 /// Wann der Zeitplan zuletzt eingerichtet wurde (`None`: nicht eingerichtet).
-pub fn activated_at() -> Option<NaiveDateTime> {
+pub fn activated_at() -> Option<DateTime> {
     let t = std::fs::metadata(stamp_path().ok()?).ok()?.modified().ok()?;
-    Some(chrono::DateTime::<chrono::Local>::from(t).naive_local())
+    Some(crate::clock::ZonedDateTime::try_from(t).ok()?.datetime())
 }
 
 /// Liegt die Programmdatei in einem Cargo-Ausgabeordner (`…/debug/` oder `…/release/`, auch bei verlegtem
@@ -425,7 +430,6 @@ fn run_output(cmd: &str, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, NaiveTime};
 
     #[test]
     fn time() {
@@ -458,8 +462,8 @@ mod tests {
     }
 
     /// November 2026: der 2. ist ein Montag.
-    fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
-        NaiveDateTime::new(NaiveDate::from_ymd_opt(2026, 11, day).unwrap(), NaiveTime::from_hms_opt(h, m, 0).unwrap())
+    fn at(day: i8, h: i8, m: i8) -> DateTime {
+        jiff::civil::date(2026, 11, day).at(h, m, 0, 0)
     }
 
     #[test]
@@ -480,7 +484,7 @@ mod tests {
         assert_eq!(last_slot(at(8, 12, 0), &["08:30".to_string()], &days).unwrap(), Some(at(6, 8, 30)));
         // Nur Montag, Montagmorgen vor dem Termin: der Montag davor (26.10.)
         let monday = [true, false, false, false, false, false, false];
-        let prev = NaiveDateTime::new(NaiveDate::from_ymd_opt(2026, 10, 26).unwrap(), NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+        let prev = jiff::civil::date(2026, 10, 26).at(8, 0, 0, 0);
         assert_eq!(last_slot(at(2, 7, 0), &["08:00".to_string()], &monday).unwrap(), Some(prev));
         assert_eq!(last_slot(at(2, 7, 0), &["08:00".to_string()], &[false; 7]).unwrap(), None);
     }

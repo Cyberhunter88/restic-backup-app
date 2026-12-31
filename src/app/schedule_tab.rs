@@ -30,13 +30,13 @@ impl App {
         if !ready && !on {
             ui::hint(ui, "Der Zeitplan lässt sich einschalten, sobald NAS, Freigabe und Ordner gespeichert sind.");
         }
-        let next = schedule::next_slot(chrono::Local::now().naive_local(), &self.saved.schedule_times, &self.saved.schedule_days).ok().flatten();
+        let next = schedule::next_slot(crate::clock::now(), &self.saved.schedule_times, &self.saved.schedule_days).ok().flatten();
         if let Some(p) = self.schedule_problem() {
             ui.label(RichText::new(p).color(pal(ui).warn));
         } else if on {
             let (text, tone) = match (self.active_pause(), next) {
-                (Some(until), _) => (format!("Pausiert bis {}", until.format("%d.%m.%Y %H:%M")), Tone::Warn),
-                (None, Some(t)) => (format!("Nächster Termin {}", t.format("%d.%m. um %H:%M")), Tone::Ok),
+                (Some(until), _) => (format!("Pausiert bis {}", until.strftime("%d.%m.%Y %H:%M")), Tone::Warn),
+                (None, Some(t)) => (format!("Nächster Termin {}", t.strftime("%d.%m. um %H:%M")), Tone::Ok),
                 (None, None) => ("Kein Termin: Uhrzeit oder Wochentag fehlt".into(), Tone::Warn),
             };
             ui::badge(ui, &text, tone);
@@ -141,17 +141,17 @@ impl App {
                 ui.separator();
                 match self.active_pause() {
                     Some(until) => {
-                        ui.label(RichText::new(format!("Zeitplan pausiert bis {}", until.format("%d.%m.%Y %H:%M"))).color(pal(ui).warn));
+                        ui.label(RichText::new(format!("Zeitplan pausiert bis {}", until.strftime("%d.%m.%Y %H:%M"))).color(pal(ui).warn));
                     }
                     None => ui::hint(ui, "Eine Pause hält nur den Zeitplan an, von Hand geht ein Backup immer."),
                 }
                 ui.horizontal(|ui| {
-                    let now = chrono::Local::now().naive_local();
+                    let now = crate::clock::now();
                     if ui.button("Bis morgen früh pausieren").clicked() {
                         self.set_pause(Some(ui::tomorrow_morning(now)));
                     }
                     if ui.button("1 Woche pausieren").clicked() {
-                        self.set_pause(Some(now + chrono::Duration::days(7)));
+                        self.set_pause(Some(now + crate::clock::SignedDuration::from_hours(24 * 7)));
                     }
                     if ui.add_enabled(self.active_pause().is_some(), egui::Button::new("Fortsetzen")).clicked() {
                         self.set_pause(None);
@@ -254,10 +254,10 @@ impl App {
                 (None, None) => "noch keiner".into(),
             }));
         }
-        ui::labeled(ui, "Letztes Backup", plain(self.sched.last_success.map_or("noch keins".to_string(), |t| t.format("%d.%m.%Y %H:%M").to_string())));
+        ui::labeled(ui, "Letztes Backup", plain(self.sched.last_success.map_or("noch keins".to_string(), |t| t.strftime("%d.%m.%Y %H:%M").to_string())));
         if let Some((count, failed)) = self.sched.failures {
-            let next = failed + chrono::Duration::minutes(crate::scheduled::retry_delay_minutes(count));
-            ui::labeled(ui, "Fehlversuche", RichText::new(format!("{count} in Folge, zuletzt {}, nächster Versuch ab {}", failed.format("%d.%m. %H:%M"), next.format("%H:%M"))).color(p.warn));
+            let next = failed + crate::clock::SignedDuration::from_mins(crate::scheduled::retry_delay_minutes(count));
+            ui::labeled(ui, "Fehlversuche", RichText::new(format!("{count} in Folge, zuletzt {}, nächster Versuch ab {}", failed.strftime("%d.%m. %H:%M"), next.strftime("%H:%M"))).color(p.warn));
         }
         if !self.sched.mount_ready {
             ui::labeled(ui, "Verbindung", RichText::new("noch nicht eingerichtet (siehe „Verbindung zum NAS“ oben)").color(p.err));
