@@ -39,7 +39,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "Release nur über „Run workflow“ mit Branch main starten."; exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
@@ -100,7 +100,7 @@ jobs:
       COMMIT: ${{ needs.prepare.outputs.commit }}
       RUN_ID: ${{ needs.prepare.outputs.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0

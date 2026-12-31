@@ -2,6 +2,7 @@
 //! Ist kein Tray verfügbar (z. B. GNOME ohne AppIndicator), liefert `start` `None` und die App
 //! verhält sich wie ohne Tray.
 use eframe::egui;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -43,7 +44,7 @@ fn build() -> Option<(TrayIcon, [MenuId; 5])> {
 fn install_handlers(ids: [MenuId; 5], tx: Sender<TrayCmd>, ctx: egui::Context) {
     let tx_menu = tx.clone();
     let ctx_menu = ctx.clone();
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         let cmd = if e.id == ids[0] {
             TrayCmd::Open
         } else if e.id == ids[1] {
@@ -59,7 +60,7 @@ fn install_handlers(ids: [MenuId; 5], tx: Sender<TrayCmd>, ctx: egui::Context) {
         };
         let _ = tx_menu.send(cmd);
         ctx_menu.request_repaint();
-    }));
+    })));
     // Linksklick auf das Icon öffnet das Fenster (Linux/AppIndicator meldet keine Klicks)
     tray_icon::TrayIconEvent::set_event_handler(Some(move |e: tray_icon::TrayIconEvent| {
         if let tray_icon::TrayIconEvent::Click { button: tray_icon::MouseButton::Left, button_state: tray_icon::MouseButtonState::Up, .. } = e {
